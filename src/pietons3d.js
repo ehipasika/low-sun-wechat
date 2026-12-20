@@ -229,14 +229,24 @@ layout(location = 5) in vec4 aPoids;     // et leurs poids
 uniform sampler2D uOs;                   // os des pantins : une ligne par pantin, trois texels par os (les trois lignes de sa matrice)
 // <<< MANNEQUIN
 uniform mat4 uViewProj;
-uniform highp usampler2D uVat;           // une ligne par pose, une colonne par sommet
+uniform highp sampler2D uVat;            // double-row RGBA8 VAT (even rows = hi byte, odd rows = lo byte)
 uniform vec3 uLo;
 uniform vec3 uHi;
 uniform float uPoses;
 out vec3 vPos;
 out vec3 vN;
 out vec2 vUV;
-vec3 pose(int ligne){ return uLo + vec3(texelFetch(uVat, ivec2(gl_VertexID, ligne), 0).rgb) / 65535.0 * (uHi - uLo); }
+vec3 pose(int ligne){
+  vec3 hi = texelFetch(uVat, ivec2(gl_VertexID, ligne * 2), 0).rgb;
+  vec3 lo = texelFetch(uVat, ivec2(gl_VertexID, ligne * 2 + 1), 0).rgb;
+  vec3 q = (hi * 65280.0 + lo * 255.0) / 65535.0;
+  return uLo + clamp(q, 0.0, 1.0) * (uHi - uLo);
+}
+vec4 decOs(int col, int li){
+  vec4 hi = texelFetch(uOs, ivec2(col, li * 2), 0);
+  vec4 lo = texelFetch(uOs, ivec2(col, li * 2 + 1), 0);
+  return ((hi * 65280.0 + lo * 255.0) / 65535.0) * 16.0 - 8.0;
+}
 void main(){
   int n = int(uPoses);
   vec3 p;
@@ -252,7 +262,7 @@ void main(){
       float w = aPoids[k];
       if (w <= 0.0) continue;
       int b = int(aOs[k] + 0.5) * 3;
-      r0 += w * texelFetch(uOs, ivec2(b, li), 0); r1 += w * texelFetch(uOs, ivec2(b + 1, li), 0); r2 += w * texelFetch(uOs, ivec2(b + 2, li), 0);
+      r0 += w * decOs(b, li); r1 += w * decOs(b + 1, li); r2 += w * decOs(b + 2, li);
     }
     vec4 q = vec4(p, 1.0);
     p = vec3(dot(r0, q), dot(r1, q), dot(r2, q));
@@ -323,10 +333,12 @@ export class Pietons3d {
     this.n = 0;
     // >>> MANNEQUIN matrices des os des pantins : une ligne par pantin (16 os × 3 texels)
     this.osBuf = new Float32Array(MAXR * NOS * 12); this.nOs = 0;
+    this.osBytes = new Uint8Array(MAXR * 2 * NOS * 12);
     this.osTex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_2D, this.osTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, NOS * 3, MAXR, 0, gl.RGBA, gl.FLOAT, this.osBuf);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, NOS * 3, MAXR * 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.osBytes);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -343,8 +355,44 @@ export class Pietons3d {
   }
 
   async load(base = 'persos/') {
-    await Promise.all(NOMS.map((nom, i) => this.charger(base, nom, i)));
-    this.pret = this.types.filter(Boolean).length === NOMS.length;
+    let idx = 0;
+    let loadedCount = 0;
+    let lastErr = null;
+    const worker = async () => {
+      while (idx < NOMS.length) {
+        const i = idx++;
+        const nom = NOMS[i];
+        let ok = false;
+        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+          try {
+            await this.charger(base, nom, i);
+            ok = true;
+            loadedCount++;
+            if (typeof window !== 'undefined' && window.__wxDiag) {
+              window.__wxDiag.pietons = `load ${loadedCount}/${NOMS.length}`;
+            }
+          } catch (e) {
+            lastErr = e;
+            console.warn(`[Pietons] load ${nom} failed (try ${attempt + 1}):`, e);
+          }
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    const firstOk = this.types.find(Boolean);
+    if (!firstOk) {
+      if (typeof window !== 'undefined' && window.__wxDiag) {
+        window.__wxDiag.pietons = 'err:' + String((lastErr && lastErr.message) || lastErr || 'none');
+      }
+      throw lastErr || new Error('aucun passant charge');
+    }
+    for (let i = 0; i < NOMS.length; i++) {
+      if (!this.types[i]) this.types[i] = firstOk;
+    }
+    this.pret = true;
+    if (typeof window !== 'undefined' && window.__wxDiag) {
+      window.__wxDiag.pietons = `ok(${loadedCount}/${NOMS.length})`;
+    }
     return this;
   }
 
@@ -372,29 +420,55 @@ export class Pietons3d {
       if (nA === 16 && nR >= 18) sq = { J: poses.slice(nP * 48, nP * 48 + 48), R, poses, nP };
     }
     // <<< MANNEQUIN
+    const nRows = nP + 1;
+    const vatBytes = new Uint8Array(nRows * 2 * nV * 4);
+    for (let r = 0; r < nRows; r++) {
+      const srcBase = r * nV * 3;
+      const hiBase = (r * 2) * nV * 4;
+      const loBase = (r * 2 + 1) * nV * 4;
+      for (let v = 0; v < nV; v++) {
+        const s = srcBase + v * 3;
+        const x = pos[s], y = pos[s + 1], z = pos[s + 2];
+        const hd = hiBase + v * 4;
+        vatBytes[hd] = x >> 8; vatBytes[hd + 1] = y >> 8; vatBytes[hd + 2] = z >> 8; vatBytes[hd + 3] = 255;
+        const ld = loBase + v * 4;
+        vatBytes[ld] = x & 255; vatBytes[ld + 1] = y & 255; vatBytes[ld + 2] = z & 255; vatBytes[ld + 3] = 255;
+      }
+    }
     const vat = gl.createTexture();
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, vat);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16UI, nV, nP + 1, 0, gl.RGB_INTEGER, gl.UNSIGNED_SHORT, pos);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, nV, nRows * 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, vatBytes);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const tex = gl.createTexture();
     const img = new Image();
-    await new Promise((ok, ko) => { img.onload = ok; img.onerror = () => ko(new Error('texture du passant ' + nom)); img.src = base + nom + '.jpg'; });
+    const imgPath = base + nom + '.jpg';
+    const imgSrc = (typeof window !== 'undefined' && window.__wxAssetUrl) ? window.__wxAssetUrl(imgPath) : imgPath;
+    await new Promise((ok, ko) => { img.onload = ok; img.onerror = () => ko(new Error('texture du passant ' + nom)); img.src = imgSrc; });
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    let hasMipmap = false;
+    try {
+      gl.generateMipmap(gl.TEXTURE_2D);
+      hasMipmap = true;
+    } catch (_) {}
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, hasMipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE0);
+    const uvF = new Float32Array(nV * 2);
+    for (let k = 0; k < nV * 2; k++) uvF[k] = uv[k] / 65535;
+    const nrmF = new Float32Array(nV * 3);
+    for (let k = 0; k < nV * 3; k++) nrmF[k] = Math.max(-1, nrm[k] / 127);
     const va = gl.createVertexArray();
     gl.bindVertexArray(va);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.UNSIGNED_SHORT, true, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, uvF, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, nrmF, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 12, 0);
     const ib = gl.createBuffer(), inst = new Float32Array(MAXI * 8);
     gl.bindBuffer(gl.ARRAY_BUFFER, ib); gl.bufferData(gl.ARRAY_BUFFER, inst.byteLength, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(2, 1);
@@ -402,10 +476,14 @@ export class Pietons3d {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
     // >>> MANNEQUIN
     if (sq) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, osV, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, poidsV, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      const osF = new Float32Array(nV * 4);
+      for (let k = 0; k < nV * 4; k++) osF[k] = osV[k];
+      const poidsF = new Float32Array(nV * 4);
+      for (let k = 0; k < nV * 4; k++) poidsF[k] = poidsV[k] / 255;
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, osF, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 16, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, poidsF, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 16, 0);
     }
     // <<< MANNEQUIN
     gl.bindVertexArray(null);
@@ -459,8 +537,22 @@ export class Pietons3d {
     }
     // >>> MANNEQUIN
     if (this.nOs) {
+      const rowStride = NOS * 12;
+      for (let row = 0; row < this.nOs; row++) {
+        const srcRow = row * rowStride;
+        const hiRow = (row * 2) * rowStride;
+        const loRow = (row * 2 + 1) * rowStride;
+        for (let c = 0; c < rowStride; c++) {
+          let val = this.osBuf[srcRow + c];
+          if (!Number.isFinite(val)) val = 0;
+          const u = Math.max(0, Math.min(65535, Math.round((val + 8.0) * (65535.0 / 16.0))));
+          this.osBytes[hiRow + c] = u >> 8;
+          this.osBytes[loRow + c] = u & 255;
+        }
+      }
       gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, this.osTex);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NOS * 3, this.nOs, gl.RGBA, gl.FLOAT, this.osBuf);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NOS * 3, this.nOs * 2, gl.RGBA, gl.UNSIGNED_BYTE, this.osBytes.subarray(0, this.nOs * 2 * rowStride));
       gl.activeTexture(gl.TEXTURE0);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.ibOmbre);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.ombres, 0, this.nOs * 8);

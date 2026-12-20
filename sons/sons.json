@@ -41,195 +41,195 @@
   "debut": [
    {
     "f": "voix/debut_1.mp3",
-    "t": "Name's Murphy. I live in your dashboard. And judging by your record, I won't live long."
+    "t": "我叫驾校牛教练，住在你的仪表盘里。看你这驾驶记录，我大概活不了太久。"
    },
    {
     "f": "voix/debut_2.mp3",
-    "t": "Oh good, it's you again. Murphy here. Try not to kill us in the first thirty seconds this time."
+    "t": "太好了，又是你。我是驾校牛教练。这次争取别在前三十秒就把咱俩送走。"
    },
    {
     "f": "voix/debut_3.mp3",
-    "t": "I'm Murphy. I come with the car. Unfortunately, so do you."
+    "t": "我是驾校牛教练，买车附赠的。很不幸，你也是。"
    }
   ],
   "vitesse": [
    {
     "f": "voix/vitesse_1.mp3",
-    "t": "Two hundred. Sure. Why not. Physics is just a suggestion, right?"
+    "t": "时速两百。行啊，怎么不行。物理学对你来说只是个参考建议，对吧？"
    },
    {
     "f": "voix/vitesse_2.mp3",
-    "t": "Faster! Go on! The hospital closes at midnight!"
+    "t": "再快点！继续踩！医院午夜就关门了！"
    },
    {
     "f": "voix/vitesse_3.mp3",
-    "t": "At this speed, your reaction time is basically a rumor."
+    "t": "开到这个速度，你的反应时间基本上只存在于传说里了。"
    },
    {
     "f": "voix/vitesse_4.mp3",
-    "t": "You know the palm trees don't move, genius?"
+    "t": "你知道棕榈树是不会自己躲开的吧，大聪明？"
    }
   ],
   "choc_leger": [
    {
     "f": "voix/choc_leger_1.mp3",
-    "t": "Oh, smooth. Really smooth. Did you get your license in a cereal box?"
+    "t": "噢，真丝滑，太丝滑了。你的驾照是买麦片送的吗？"
    },
    {
     "f": "voix/choc_leger_2.mp3",
-    "t": "That's called a car. They're everywhere. Try to avoid them."
+    "t": "那玩意儿叫汽车，满大街都是。试着躲开它们。"
    },
    {
     "f": "voix/choc_leger_3.mp3",
-    "t": "Another scratch. At this point the paint is mostly decorative."
+    "t": "又一道划痕。事到如今，车漆基本上只剩装饰作用了。"
    },
    {
     "f": "voix/choc_leger_4.mp3",
-    "t": "The road is fifteen meters wide! FIFTEEN!"
+    "t": "这条路足足有十五米宽！十五米啊！"
    }
   ],
   "choc_fort": [
    {
     "f": "voix/choc_fort_1.mp3",
-    "t": "Bravo. Truly. A masterpiece of bad decisions."
+    "t": "精彩，太精彩了。简直是糟糕决策的旷世杰作。"
    },
    {
     "f": "voix/choc_fort_2.mp3",
-    "t": "Oh, that's perfect. No, really, don't brake. Braking is for cowards."
+    "t": "噢，太完美了。真的，千万别踩刹车，懦夫才踩刹车。"
    },
    {
     "f": "voix/choc_fort_3.mp3",
-    "t": "Congratulations. You've turned a classic car into modern art."
+    "t": "恭喜你，成功把一辆经典老爷车撞成了现代艺术。"
    },
    {
     "f": "voix/choc_fort_4.mp3",
-    "t": "I'd call your insurance, but they blocked this number."
+    "t": "我本来想给你保险公司打电话的，但他们早就把这号码拉黑了。"
    },
    {
     "f": "voix/choc_fort_5.mp3",
-    "t": "Wow. You hit ALL of it. Nothing left out. So thorough."
+    "t": "哇哦，能撞的你全撞了个遍，一个没落下，真够敬业的。"
    },
    {
     "f": "voix/choc_fort_6.mp3",
-    "t": "On a scale of one to ten... that was a lawsuit."
+    "t": "如果满分十分的话……刚才那一下够吃一桩官司了。"
    }
   ],
   "tonneau": [
    {
     "f": "voix/tonneau_1.mp3",
-    "t": "WHOA! ...Oh sure, the roof. Great place for the roof. On the ground."
+    "t": "哇啊！……行吧，车顶着地。车顶就该待在地上，多合适啊。"
    },
    {
     "f": "voix/tonneau_2.mp3",
-    "t": "Wheels go DOWN, you absolute walnut."
+    "t": "车轮是朝下的！你这颗榆木脑袋！"
    },
    {
     "f": "voix/tonneau_3.mp3",
-    "t": "Fantastic. I can see the sky. Through the floor."
+    "t": "太棒了，我现在能透过车底板看天空了。"
    },
    {
     "f": "voix/tonneau_4.mp3",
-    "t": "Ten out of ten. Would never ride with you again."
+    "t": "满分十分。下辈子再也不坐你的车了。"
    }
   ],
   "carambolage": [
    {
     "f": "voix/carambolage_1.mp3",
-    "t": "Three cars! Are you collecting them, or just ruining everyone's evening?"
+    "t": "连撞三辆！你是在集邮呢，还是单纯想毁掉所有人的夜晚？"
    },
    {
     "f": "voix/carambolage_2.mp3",
-    "t": "A pile-up. How original. The neighbors are thrilled."
+    "t": "连环追尾，真有创意。街坊邻居们一定乐坏了。"
    },
    {
     "f": "voix/carambolage_3.mp3",
-    "t": "Somebody call a traffic helicopter. And a therapist."
+    "t": "谁去叫一架交通直升机来。顺便再叫个心理医生。"
    },
    {
     "f": "voix/carambolage_4.mp3",
-    "t": "Congratulations. You ARE the traffic jam."
+    "t": "恭喜你，现在你本人就是这场大堵车。"
    }
   ],
   "remise": [
    {
     "f": "voix/remise_1.mp3",
-    "t": "New car. Same genius behind the wheel. Let's go."
+    "t": "换了辆新车，方向盘后面还是同一个大聪明。出发吧。"
    },
    {
     "f": "voix/remise_2.mp3",
-    "t": "Fresh car, fresh start, same catastrophic judgment."
+    "t": "崭新的车，崭新的开始，一如既往灾难级的判断力。"
    },
    {
     "f": "voix/remise_3.mp3",
-    "t": "They keep giving you cars. I honestly don't know why."
+    "t": "他们居然还敢一直给你配新车，我真是想不通为什么。"
    }
   ],
   "record": [
    {
     "f": "voix/record_1.mp3",
-    "t": "New record. Your mother must be so proud."
+    "t": "新纪录。你妈妈一定为你感到无比骄傲。"
    },
    {
     "f": "voix/record_2.mp3",
-    "t": "A new high score in property damage. Frame it."
+    "t": "财产损失最高分新纪录，建议裱起来挂墙上。"
    }
   ],
   "frole": [
    {
     "f": "voix/frole_1.mp3",
-    "t": "Missed him. Shame. You were doing so well."
+    "t": "居然没撞上，真可惜，你刚才发挥得那么稳定。"
    },
    {
     "f": "voix/frole_2.mp3",
-    "t": "That close. THAT close. But sure, keep going."
+    "t": "就差一丁点，一丁点儿。行吧，继续你的表演。"
    },
    {
     "f": "voix/frole_3.mp3",
-    "t": "Oh look, you can steer. Who knew?"
+    "t": "哟，原来你会打方向盘啊？谁能想到呢？"
    }
   ],
   "calme": [
    {
     "f": "voix/calme_1.mp3",
-    "t": "Wow. Driving in a straight line. Look at you. A prodigy."
+    "t": "哇，居然在走直线。看看你，简直是驾驶神童。"
    },
    {
     "f": "voix/calme_2.mp3",
-    "t": "No crash for ten whole seconds. Should I alert the press?"
+    "t": "整整十秒没出车祸了，需要我通知媒体吗？"
    },
    {
     "f": "voix/calme_3.mp3",
-    "t": "I've seen shopping carts with better handling than you."
+    "t": "我见过超市手推车的操控都比你稳。"
    },
    {
     "f": "voix/calme_4.mp3",
-    "t": "You know what I love about this road? Nothing. Not with you on it."
+    "t": "知道我最喜欢这条路什么吗？什么都没有——只要你在上面开。"
    },
    {
     "f": "voix/calme_5.mp3",
-    "t": "The sea's on the right. In case you'd like to park in it. Again."
+    "t": "大海在右边，提醒一下，免得你又想把车停进海里。"
    },
    {
     "f": "voix/calme_6.mp3",
-    "t": "Lovely sunset. Try not to hit it."
+    "t": "多美的夕阳啊。尽量别撞上去。"
    },
    {
     "f": "voix/calme_7.mp3",
-    "t": "Hands at ten and two. Brain at... wherever you left it."
+    "t": "双手握稳十点钟和两点钟方向。至于脑子……忘哪儿算哪儿吧。"
    },
    {
     "f": "voix/calme_8.mp3",
-    "t": "I used to be in a nice, quiet sedan. Then they sold me to you."
+    "t": "我以前待在一辆安静体面的轿车里，直到他们把我卖给了你。"
    }
   ],
   "frein": [
    {
     "f": "voix/frein_1.mp3",
-    "t": "The brake pedal! You FOUND it! Incredible."
+    "t": "刹车踏板！你居然找到它了！简直是奇迹。"
    },
    {
     "f": "voix/frein_2.mp3",
-    "t": "Stopping? Now? When there's still so much left to destroy?"
+    "t": "现在停车？周围还有这么多东西没撞烂呢？"
    }
   ]
  },

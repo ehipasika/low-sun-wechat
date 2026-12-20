@@ -1,0 +1,9 @@
+{
+  "version": "2.0",
+  "envId": "physical-panther-d2eojr0289c9ffe",
+  "$schema": "https://framework-1258016615.tcloudbaseapp.com/schema/latest.json",
+  "framework": {
+    "name": "wechat-minigame-lowsun",
+    "plugins": {}
+  }
+}

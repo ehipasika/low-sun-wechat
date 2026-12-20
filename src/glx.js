@@ -1,9 +1,13 @@
 // Petits outils WebGL2 : programmes, cibles de rendu, matrices.
 
-function compile(gl, type, src, name) {
+function startCompile(gl, type, src) {
   const sh = gl.createShader(type);
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
+  return sh;
+}
+
+function checkShader(gl, sh, src, name, kind) {
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
     const log = gl.getShaderInfoLog(sh) || '';
     const lines = src.split('\n');
@@ -13,21 +17,44 @@ function compile(gl, type, src, name) {
       const n = +m[1];
       ctx = lines.slice(Math.max(0, n - 4), n + 2).map((l, i) => (Math.max(0, n - 4) + i + 1) + ': ' + l).join('\n');
     }
-    throw new Error(`Shader ${name} ${type === gl.VERTEX_SHADER ? 'VS' : 'FS'}\n${log}\n${ctx}`);
+    throw new Error(`Shader ${name} ${kind}\n${log}\n${ctx}`);
   }
-  return sh;
 }
 
 export class Program {
   constructor(gl, vs, fs, name) {
     this.gl = gl;
     this.name = name;
+    if (!('__khrParallel' in gl)) gl.__khrParallel = gl.getExtension('KHR_parallel_shader_compile');
     const p = gl.createProgram();
-    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs, name));
-    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs, name));
+    this._v = startCompile(gl, gl.VERTEX_SHADER, vs);
+    this._f = startCompile(gl, gl.FRAGMENT_SHADER, fs);
+    this._vsSrc = vs;
+    this._fsSrc = fs;
+    gl.attachShader(p, this._v);
+    gl.attachShader(p, this._f);
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`Link ${name}: ${gl.getProgramInfoLog(p)}`);
     this.p = p;
+    this.u = null;
+    this._ready = false;
+  }
+  ready() {
+    if (this._ready) return true;
+    const gl = this.gl, ext = gl.__khrParallel;
+    if (ext && !gl.getProgramParameter(this.p, ext.COMPLETION_STATUS_KHR)) return false;
+    this.finish();
+    return true;
+  }
+  finish() {
+    if (this._ready) return this;
+    const gl = this.gl, p = this.p;
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      checkShader(gl, this._v, this._vsSrc, this.name, 'VS');
+      checkShader(gl, this._f, this._fsSrc, this.name, 'FS');
+      throw new Error(`Link ${this.name} (lost=${gl.isContextLost()} err=${gl.getError()}): ${gl.getProgramInfoLog(p)}`);
+    }
+    gl.deleteShader(this._v); gl.deleteShader(this._f);
+    this._v = null; this._f = null; this._vsSrc = null; this._fsSrc = null;
     this.u = {};
     const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < n; i++) {
@@ -35,10 +62,13 @@ export class Program {
       const base = info.name.replace(/\[0\]$/, '');
       this.u[base] = { loc: gl.getUniformLocation(p, info.name), type: info.type, size: info.size };
     }
+    this._ready = true;
+    return this;
   }
-  use() { this.gl.useProgram(this.p); return this; }
-  has(name) { return !!this.u[name]; }
+  use() { if (!this._ready) this.finish(); this.gl.useProgram(this.p); return this; }
+  has(name) { if (!this._ready) this.finish(); return !!this.u[name]; }
   set(name, a, b, c, d) {
+    if (!this._ready) this.finish();
     const u = this.u[name];
     if (!u) return this;
     const gl = this.gl;

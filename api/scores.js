@@ -28,9 +28,9 @@ module.exports = async (req, res) => {
     }
     if (req.method !== 'POST') return res.status(405).json({ erreur: 'méthode' });
     const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
-    const n = String(b.n || '').replace(/[^A-Za-z0-9 _.-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
+    const n = String(b.n || '').replace(/[^A-Za-z0-9\u4e00-\u9fff _.-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
     const s = Math.round(+b.s), c = Math.max(0, Math.min(999, Math.round(+b.c || 0)));
-    if (n.length < 2 || !(s > 0) || s > 60000000) return res.status(400).json({ erreur: 'score refusé' });
+    if ((/[\u4e00-\u9fff]/.test(n) ? n.length < 1 : n.length < 2) || !(s > 0) || s > 60000000) return res.status(400).json({ erreur: 'score refusé' });
     const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'x';
     const qui = crypto.createHash('sha256').update(ip).digest('hex').slice(0, 20);
     const [nb] = await redis([['INCR', 'lowsun:rl:' + qui], ['EXPIRE', 'lowsun:rl:' + qui, 60]]);

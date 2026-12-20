@@ -6,12 +6,33 @@
 const MOTEURS = ['moteur_bas', 'moteur_moyen', 'moteur_haut'];
 const HAUTEUR = { moteur_ralenti: 112, moteur_bas: 112, moteur_moyen: 84, moteur_haut: 243 };     // grave dominant de chaque boucle, en Hz (secours)
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+function decodeAudio(ctx, arr) {
+  return new Promise((ok, ko) => {
+    let settled = false;
+    const fin = (isOk, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (isOk) ok(val);
+      else ko(val);
+    };
+    const timer = setTimeout(() => fin(false, new Error('decodeAudioData timeout')), 10000);
+    try {
+      const ret = ctx.decodeAudioData(arr, (b) => fin(true, b), (e) => fin(false, e));
+      if (ret && typeof ret.then === 'function') {
+        ret.then((b) => fin(true, b), (e) => fin(false, e));
+      }
+    } catch (e) {
+      fin(false, e);
+    }
+  });
+}
 // La radio de bord : morceaux originaux, lus en flux.
 // Dix morceaux gardés après écoute par un modèle audio : vrai funk et disco d'époque (les séries jugées « trop pop » sont retirées).
-const RADIO = [['radio_14', 'Twelve Inch Sunrise'], ['radio_13', 'Tailpipe Funk'], ['radio_18', 'One Take Jam'], ['radio_15', 'Coast Highway'],
-  ['radio_20', 'Squelch Avenue'], ['radio_21', 'Getaway Groove'], ['radio_22', 'Glitterball Express'], ['radio_17', 'Night Shift Boogie'],
-  ['radio_19', 'After Hours'], ['radio_6', 'Velvet Strings']];
-const STATION = 'Low Sun FM';
+const RADIO = [['radio_14', '十二寸日出'], ['radio_13', '排气管放克'], ['radio_18', '一条过即兴'], ['radio_15', '海岸公路'],
+  ['radio_20', '嘶鸣大道'], ['radio_21', '狂飙律动'], ['radio_22', '迪斯科快车'], ['radio_17', '夜班布吉'],
+  ['radio_19', '午夜之后'], ['radio_6', '天鹅绒弦乐']];
+const STATION = '落日调频 FM';
 
 export class Sound {
   constructor() {
@@ -22,42 +43,68 @@ export class Sound {
     this.rpm = 900; this.charge = 0; this.rapport = 0;
     this.actifs = [];
     this.voixLibre = 0; this.voixProchaine = 0; this.derniereVoix = 0; this.attente = 22; this.aParle = false;
-    this.tV200 = -1e9; this.vHaut = -1e9; this.vPrec = 0; this.tPet = 0; this.tCoup = {};
+    this.tV200 = -1e9; this.vHaut = -1e9; this.vPrec = 0; this.tPet = 0; this.tCoachRev = 0; this.tCoup = {};
     this.radioOn = true; this.radioI = Math.floor(Math.random() * 5);      // on commence par l'un des cinq mieux notés this.onRadio = null; this.voixFin = 0; this.radioRate = 1;
+    this.coach = null; this.curVoiceSrc = null; this.curVoiceGain = null; this.curVoiceOnEnded = null;
   }
 
   start() {
-    if (this.ctx) { if (this.ctx.state !== 'running') this.ctx.resume(); return; }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = this.ctx = new AC();
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.22;
-    this.master = ctx.createGain(); this.master.gain.value = 0;
-    this.master.connect(comp); comp.connect(ctx.destination);
-    // le monde (moteur, route, chocs) passe par un filtre qui s'étouffe au ralenti ; la voix et les effets de film restent nets
-    this.monde = ctx.createGain(); this.mondeLP = ctx.createBiquadFilter(); this.mondeLP.type = 'lowpass'; this.mondeLP.frequency.value = 20000; this.mondeLP.Q.value = 0.5;
-    this.monde.connect(this.mondeLP); this.mondeLP.connect(this.master);
-    this.film = ctx.createGain(); this.film.connect(this.master);
-    // la voix de l'ordinateur de bord : pleine et proche, à peine colorée par l'habitacle
-    this.voixIn = ctx.createGain(); this.voixIn.gain.value = 1.25;
-    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 85;
-    const pk = ctx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 3000; pk.Q.value = 0.8; pk.gain.value = 1.5;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 11000;
-    this.voixIn.connect(hp); hp.connect(pk); pk.connect(lp); lp.connect(this.master);
-    this.charger().catch(e => console.warn('sons : ' + e));
-    // radio de bord : un autoradio (pas d'extrêmes), lancé dans le geste lui-même, sinon les téléphones refusent
-    if (this.radioOn) {
-      const el = this.radioEl = new Audio();
-      el.preload = 'auto'; el.crossOrigin = 'anonymous';
-      el.preservesPitch = false; el.webkitPreservesPitch = false; el.mozPreservesPitch = false;      // au ralenti, le morceau descend comme une bande qui freine
-      const src = ctx.createMediaElementSource(el);
-      const rhp = ctx.createBiquadFilter(); rhp.type = 'highpass'; rhp.frequency.value = 60;
-      this.radioLP = ctx.createBiquadFilter(); this.radioLP.type = 'lowpass'; this.radioLP.frequency.value = 14000; this.radioLP.Q.value = 0.5;
-      this.radioG = ctx.createGain(); this.radioG.gain.value = 0;
-      src.connect(rhp); rhp.connect(this.radioLP); this.radioLP.connect(this.radioG); this.radioG.connect(this.master);
-      el.addEventListener('ended', () => this.radioSuivant());
-      this.radioJoue(this.radioI);
+    if (this.coach) {
+      try { this.coach.init(); } catch (e) { console.warn('coach init :', e); }
+    }
+    if (this.radioOn && !this.radioEl) {
+      try {
+        const el = this.radioEl = new Audio();
+        el.preload = 'auto'; el.crossOrigin = 'anonymous';
+        el.preservesPitch = false; el.webkitPreservesPitch = false; el.mozPreservesPitch = false;
+        el.addEventListener('ended', () => this.radioSuivant());
+        this.radioJoue(this.radioI);
+      } catch (e) {
+        console.warn('radio :', e);
+      }
+    }
+    try {
+      if (this.ctx) {
+        if (this.ctx.state && this.ctx.state !== 'running' && typeof this.ctx.resume === 'function') {
+          this.ctx.resume();
+        }
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = this.ctx = new AC();
+      const comp = ctx.createDynamicsCompressor();
+      this.comp = comp;
+      comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.22;
+      this.master = ctx.createGain(); this.master.gain.value = 0;
+      this.master.connect(comp); comp.connect(ctx.destination);
+      // le monde (moteur, route, chocs) passe par un filtre qui s'étouffe au ralenti ; la voix et les effets de film restent nets
+      this.monde = ctx.createGain(); this.mondeLP = ctx.createBiquadFilter(); this.mondeLP.type = 'lowpass'; this.mondeLP.frequency.value = 20000; this.mondeLP.Q.value = 0.5;
+      this.monde.connect(this.mondeLP); this.mondeLP.connect(this.master);
+      this.film = ctx.createGain(); this.film.connect(this.master);
+      // la voix de l'ordinateur de bord : pleine et proche, à peine colorée par l'habitacle
+      this.voixIn = ctx.createGain(); this.voixIn.gain.value = 1.25;
+      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 85;
+      const pk = ctx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 3000; pk.Q.value = 0.8; pk.gain.value = 1.5;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 11000;
+      this.voixIn.connect(hp); hp.connect(pk); pk.connect(lp); lp.connect(this.master);
+      if (typeof window !== 'undefined' && window.__wxDiag) window.__wxDiag.audio = 'loading';
+      this.charger().catch(e => {
+        if (typeof window !== 'undefined' && window.__wxDiag) window.__wxDiag.audio = 'err:' + String(e && e.message || e);
+        console.warn('sons : ' + e);
+      });
+      if (this.radioEl && typeof ctx.createMediaElementSource === 'function') {
+        try {
+          const src = ctx.createMediaElementSource(this.radioEl);
+          const rhp = ctx.createBiquadFilter(); rhp.type = 'highpass'; rhp.frequency.value = 60;
+          this.radioLP = ctx.createBiquadFilter(); this.radioLP.type = 'lowpass'; this.radioLP.frequency.value = 14000; this.radioLP.Q.value = 0.5;
+          this.radioG = ctx.createGain(); this.radioG.gain.value = 0;
+          src.connect(rhp); rhp.connect(this.radioLP); this.radioLP.connect(this.radioG); this.radioG.connect(this.master);
+        } catch (_) {}
+      }
+    } catch (e) {
+      if (typeof window !== 'undefined' && window.__wxDiag) window.__wxDiag.audio = 'err:' + String(e && e.message || e);
+      console.warn('AudioContext :', e);
     }
   }
 
@@ -78,17 +125,28 @@ export class Sound {
     const r = await fetch('sons/sons.json');
     if (!r.ok) throw new Error('liste des sons introuvable');
     const M = this.manifeste = await r.json();
-    const lire = async (f) => { const a = await (await fetch('sons/' + f + '?v=' + (M.version || 1))).arrayBuffer(); return await new Promise((ok, ko) => ctx.decodeAudioData(a, ok, ko)); };
+    const lire = async (f) => { const a = await (await fetch('sons/' + f + '?v=' + (M.version || 1))).arrayBuffer(); return await decodeAudio(ctx, a); };
     const noms = [...M.boucles, ...M.coups];
-    await Promise.all(noms.map(async (n) => { try { const b = await lire(n + '.mp3'); this.buf[n] = M.boucles.includes(n) ? this.boucle(b) : b; } catch (e) { console.warn('son manquant : ' + n); } }));
+    let idx = 0;
+    const worker = async () => {
+      while (idx < noms.length) {
+        const n = noms[idx++];
+        try {
+          const b = await lire(n + '.mp3');
+          this.buf[n] = M.boucles.includes(n) ? this.boucle(b) : b;
+        } catch (e) {
+          console.warn('son manquant : ' + n);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
     this.demarrer();
     this.pret = true; this.tPret = ctx.currentTime;
-    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.7, ctx.currentTime, 0.6);
-    // les répliques ensuite, sans retarder le reste
-    for (const cat of Object.keys(M.voix)) {
-      this.voix[cat] = [];
-      for (const l of M.voix[cat]) lire(l.f).then(b => { this.voix[cat].push({ b, t: l.t }); }).catch(() => {});
+    if (typeof window !== 'undefined' && window.__wxDiag) {
+      window.__wxDiag.audio = 'ok(' + Object.keys(this.buf).length + '/' + noms.length + ')';
     }
+    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.7, ctx.currentTime, 0.6);
+    if (this.coach && !this.coach.loaded) this.coach.init();
   }
 
   // Rend un son parfaitement bouclable : la fin est fondue dans le début (les fichiers compressés ont toujours un petit blanc aux extrémités).
@@ -130,7 +188,7 @@ export class Sound {
   // Un bruitage ponctuel. sortie : 'monde' (ralentit et s'étouffe avec le jeu) ou 'film'.
   play(nom, { gain = 1, rate = 1, pan = 0, sortie = 'monde', dans = 0 } = {}) {
     const ctx = this.ctx, b = this.buf[nom];
-    if (!ctx || !b || ctx.state !== 'running') return null;
+    if (!ctx || !b || (ctx.state && ctx.state !== 'running')) return null;
     const s = ctx.createBufferSource(); s.buffer = b;
     const monde = sortie === 'monde';
     s.playbackRate.value = rate * (monde ? this.q() : 1);
@@ -167,50 +225,153 @@ export class Sound {
     } else if (libre('leger', 0.12)) this.play(this.un('choc_leger', 2), { gain: 0.4 + 1.2 * k, rate: r, pan });
   }
 
-  // Une réplique de l'IA de bord. force : passe devant le délai de bavardage (jamais par-dessus une autre réplique).
-  say(cat, force = false) {
+  playVoiceBuffer(buf, { interrupt = false, onEnded = null } = {}) {
     const ctx = this.ctx;
-    if (!this.pret || !this.voixOn || !ctx || ctx.state !== 'running') return false;
-    const L = this.voix[cat];
-    if (!L || !L.length) return false;
+    if (!this.pret || !this.voixOn || !ctx || (ctx.state && ctx.state !== 'running') || !buf) return null;
     const t = ctx.currentTime;
-    if (t < this.voixLibre || (!force && t < this.voixProchaine)) return false;
-    if (!this.aParle && cat !== 'debut') return false;            // le mot d'accueil d'abord
-    let sac = this.sacs[cat];
-    if (!sac || !sac.length) { sac = this.sacs[cat] = L.map((_, i) => i).sort(() => Math.random() - 0.5); }
-    const l = L[sac.pop() % L.length];
-    this.play('carillon', { gain: 0.35, sortie: 'film' });
-    const s = ctx.createBufferSource(); s.buffer = l.b; s.connect(this.voixIn); s.start(t + 0.42);
-    const dur = l.b.duration;
-    this.voixFin = t + 0.42 + dur;
-    this.voixLibre = t + 0.42 + dur + 2.2; this.voixProchaine = this.voixLibre + 8; this.derniereVoix = this.voixLibre;
-    // le monde se fait discret pendant qu'elle parle
+    if (this.curVoiceSrc) {
+      if (!interrupt && t < this.voixFin) return null;
+      const oldSrc = this.curVoiceSrc;
+      const oldGain = this.curVoiceGain;
+      const oldEnd = this.curVoiceOnEnded;
+      this.curVoiceSrc = null;
+      this.curVoiceGain = null;
+      this.curVoiceOnEnded = null;
+      if (oldGain) {
+        oldGain.gain.cancelScheduledValues(t);
+        oldGain.gain.setValueAtTime(oldGain.gain.value, t);
+        oldGain.gain.linearRampToValueAtTime(0, t + 0.12);
+      }
+      try { oldSrc.stop(t + 0.13); } catch { /* déjà arrêté */ }
+      if (oldEnd) oldEnd(true);
+    }
+
+    const vg = ctx.createGain();
+    vg.gain.setValueAtTime(1, t);
+    const s = ctx.createBufferSource();
+    s.buffer = buf;
+    s.connect(vg);
+    vg.connect(this.voixIn);
+    s.start(t);
+
+    let settled = false;
+    const finish = (interrupted) => {
+      if (settled) return;
+      settled = true;
+      if (onEnded) onEnded(!!interrupted);
+    };
+
+    this.curVoiceSrc = s;
+    this.curVoiceGain = vg;
+    this.curVoiceOnEnded = finish;
+    s.onended = () => {
+      if (this.curVoiceSrc === s) {
+        this.curVoiceSrc = null;
+        this.curVoiceGain = null;
+        this.curVoiceOnEnded = null;
+      }
+      finish(false);
+    };
+
+    const dur = buf.duration;
+    this.voixFin = t + dur;
+    this.voixLibre = t + dur + 2.2;
+    this.voixProchaine = this.voixLibre + 6;
+    this.derniereVoix = this.voixLibre;
     this.monde.gain.cancelScheduledValues(t);
-    this.monde.gain.setTargetAtTime(0.5, t + 0.2, 0.12);
-    this.monde.gain.setTargetAtTime(1, t + 0.42 + dur, 0.35);
-    if (this.onSub) setTimeout(() => this.onSub(l.t, dur + 0.5), 380);
-    return true;
+    this.monde.gain.setTargetAtTime(0.5, t, 0.10);
+    this.monde.gain.setTargetAtTime(1, t + dur, 0.35);
+    return { startTime: t, duration: dur };
   }
 
+  playVoiceUrl(path, { duration = 4, interrupt = false, onEnded = null, onStart = null } = {}) {
+    if (!this.voixOn || this.muted || !path || typeof window === 'undefined' || typeof window.__wxPlayVoice !== 'function') {
+      return null;
+    }
+    const nowSec = (this.ctx && typeof this.ctx.currentTime === 'number') ? this.ctx.currentTime : performance.now() / 1000;
+    if (this.curVoiceSrc) {
+      if (!interrupt && nowSec < this.voixFin) return null;
+      const oldSrc = this.curVoiceSrc;
+      this.curVoiceSrc = null;
+      this.curVoiceGain = null;
+      this.curVoiceOnEnded = null;
+      try { if (oldSrc.stop) oldSrc.stop(); } catch (_) {}
+    }
+
+    if (this.radioEl && !this.muted) {
+      try { this.radioEl.volume = 0.25; } catch (_) {}
+    }
+    if (this.ctx && this.monde) {
+      const t = this.ctx.currentTime;
+      this.monde.gain.cancelScheduledValues(t);
+      this.monde.gain.setTargetAtTime(0.5, t, 0.10);
+    }
+
+    let settled = false;
+    let handle = null;
+    const finish = (interrupted) => {
+      if (settled) return;
+      settled = true;
+      if (this.curVoiceSrc === handle) {
+        this.curVoiceSrc = null;
+        this.curVoiceGain = null;
+        this.curVoiceOnEnded = null;
+      }
+      if (this.radioEl) {
+        try { this.radioEl.volume = this.muted ? 0 : 1; } catch (_) {}
+      }
+      if (this.ctx && this.monde) {
+        const t = this.ctx.currentTime;
+        this.monde.gain.setTargetAtTime(1, t, 0.35);
+      }
+      if (onEnded) onEnded(!!interrupted);
+    };
+
+    handle = window.__wxPlayVoice(path, {
+      volume: 1,
+      duration,
+      onStart,
+      onEnded: finish
+    });
+    if (!handle) {
+      if (this.radioEl) {
+        try { this.radioEl.volume = this.muted ? 0 : 1; } catch (_) {}
+      }
+      return null;
+    }
+
+    this.curVoiceSrc = handle;
+    this.curVoiceOnEnded = finish;
+    const dur = handle.duration || duration || 4;
+    this.voixFin = nowSec + dur;
+    this.voixLibre = nowSec + dur + 2.2;
+    this.voixProchaine = this.voixLibre + 6;
+    this.derniereVoix = this.voixLibre;
+    return { startTime: nowSec, duration: dur };
+  }
+
+  // Conservé en compatibilité ascendante : toutes les répliques passent désormais par CoachDirector.
+  say() { return false; }
+
   update(dt, p, gas, brake = 0) {
+    const sl = this.slow === undefined ? 1 : this.slow;
+    const tNow = (this.ctx && typeof this.ctx.currentTime === 'number') ? this.ctx.currentTime : performance.now() / 1000;
+    if (this.radioEl) {
+      if (this.radioG) this.radioG.gain.setTargetAtTime(this.radioOn ? 0.86 * (tNow < this.voixFin ? 0.30 : 1) * (0.7 + 0.3 * sl) : 0, tNow, 0.18);
+      if (this.radioLP) this.radioLP.frequency.setTargetAtTime(sl < 0.98 ? 700 + 9000 * sl * sl : 14000, tNow, 0.1);
+      const rr = Math.round((0.55 + 0.45 * sl) * 50) / 50;
+      if (rr !== this.radioRate) { this.radioRate = rr; try { this.radioEl.playbackRate = rr; } catch (e) { /* rien */ } }
+    }
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running' || !this.pret) return;
+    if (!ctx || (ctx.state && ctx.state !== 'running') || !this.pret) return;
     const t = ctx.currentTime, v = p.v;
     // --- ralenti : tout le monde sonore descend et s'étouffe, avec un effet de film à l'entrée et à la sortie
-    const sl = this.slow === undefined ? 1 : this.slow;
     if (sl < 0.6 && this.slowVu >= 0.6) this.play('ralenti_entree', { gain: 0.8, sortie: 'film' });
     if (sl > 0.8 && this.slowVu <= 0.8) this.play('ralenti_sortie', { gain: 0.45, sortie: 'film' });
     this.slowVu = sl;
     const q = this.q();
     this.mondeLP.frequency.setTargetAtTime(sl < 0.98 ? 500 + 9000 * sl * sl : 20000, t, 0.08);
     for (const a of this.actifs) a.s.playbackRate.setTargetAtTime(a.rate * q, t, 0.05);
-    // --- radio : discrète sous la voix, étouffée et ralentie pendant le ralenti
-    if (this.radioEl) {
-      this.radioG.gain.setTargetAtTime(this.radioOn ? 0.86 * (t < this.voixFin ? 0.30 : 1) * (0.7 + 0.3 * sl) : 0, t, 0.18);
-      this.radioLP.frequency.setTargetAtTime(sl < 0.98 ? 700 + 9000 * sl * sl : 14000, t, 0.1);
-      const rr = Math.round((0.55 + 0.45 * sl) * 50) / 50;
-      if (rr !== this.radioRate) { this.radioRate = rr; try { this.radioEl.playbackRate = rr; } catch (e) { /* rien */ } }
-    }
     // --- moteur : régime tiré de la vitesse et du rapport
     const gears = [0, 17, 31, 47, 76];
     let gi = 0;
@@ -223,7 +384,8 @@ export class Sound {
     this.charge += (chargeCible - this.charge) * (1 - Math.exp(-dt * 9));
     if (gi !== this.rapport) { this.rapport = gi; this.motG.gain.setValueAtTime(0.32, t); this.motG.gain.setTargetAtTime(0.62, t + 0.05, 0.09); }
     // pétarade quand on lâche les gaz à haut régime
-    if (avant > 0.8 && chargeCible < 0.5 && this.rpm > 4200 && t - this.tPet > 4 && Math.random() < 0.6) { this.tPet = t; this.play('petarade', { gain: 0.5, dans: 0.12 }); }
+    if (avant > 0.8 && chargeCible < 0.5 && this.rpm > 4200 && t - this.tPet > 4 && Math.random() < 0.6) { this.tPet = t; this.play('petarade', { gain: 0.5, dans: 0.12 }); if (this.coach) { this.tCoachRev = t; this.coach.onBackfire(); } }
+    else if (avant > 0.7 && chargeCible < 0.5 && v > 24 && t - this.tCoachRev > 4) { this.tCoachRev = t; if (this.coach) this.coach.onBackfire(); }
     // hauteur voulue : elle monte avec le régime, d'environ 95 Hz au ralenti à 420 Hz en haut du compte-tours
     const cible2 = 95 * Math.pow(clamp(this.rpm, 600, 7000) / 900, 0.765);
     const E = this.moteurs, lr = Math.log(cible2);
@@ -248,7 +410,7 @@ export class Sound {
     if (this.feu) { this.feu.g.gain.setTargetAtTime(clamp(this.fire || 0, 0, 1) * 0.7, t, 0.25); this.feu.s.playbackRate.setTargetAtTime(q, t, 0.1); }      // FEU : une épave qui brûle (niveau posé par le module de crash)
     // --- les autres voitures qu'on croise ou qu'on double : un souffle qui passe du bon côté
     const W = this.world;
-    let frole = false;
+    let frole = false, froleCar = null, coachNearMiss = null;
     if (W && W.traffic) for (const c of W.traffic) {
       const ds = c.s - p.s, d0 = c._ds;
       c._ds = ds;
@@ -256,29 +418,39 @@ export class Sound {
       const dd = c.d - p.d, dv = Math.abs(v - c.cur * c.dir);
       if (Math.abs(dd) > 6 || dv < 9) continue;
       this.play(this.un('passage', 2), { gain: clamp(dv / 70, 0.15, 0.8) * clamp(1.4 - Math.abs(dd) / 5, 0.3, 1), rate: clamp(0.8 + dv / 90, 0.8, 1.5), pan: clamp(dd / 3, -1, 1) });
-      if (Math.abs(dd) < 2.35 && dv > 16) frole = true;
+      if (Math.abs(dd) < 2.35 && dv > 16) { frole = true; froleCar = c; }
+      if (!coachNearMiss && Math.abs(dd) < 2.8 && dv > 9.5) coachNearMiss = c;
     }
     // --- les conducteurs bloqués derrière un accident s'impatientent
     if (W && W.traffic && t - (this.tKlaxon || 0) > 2.5) for (const c of W.traffic) {
       if (c.body || c.cur > 1.2 || c.v < 5 || Math.abs(c.s - p.s) > 45) continue;
-      if (Math.random() < 0.012) { this.tKlaxon = t; this.play(this.un('klaxon', 2), { gain: clamp(0.5 - Math.abs(c.s - p.s) / 110, 0.12, 0.5), rate: 0.92 + Math.random() * 0.2, pan: clamp((c.d - p.d) / 4, -1, 1) }); break; }
+      if (Math.random() < 0.012) { this.tKlaxon = t; this.play(this.un('klaxon', 2), { gain: clamp(0.5 - Math.abs(c.s - p.s) / 110, 0.12, 0.5), rate: 0.92 + Math.random() * 0.2, pan: clamp((c.d - p.d) / 4, -1, 1) }); if (this.coach) this.coach.onKlaxon(); break; }
     }
-    // --- l'IA de bord
-    if (this.voixOn) {
-      if (!this.aParle && t - this.tPret > 2.4) this.aParle = this.say('debut', true) || t - this.tPret > 8;
-      if (frole && this.slowVu > 0.95) this.say('frole');
-      if (v > 55.5 && this.vPrec <= 55.5 && t - this.tV200 > 45) { if (this.say('vitesse')) this.tV200 = t; }
-      if (v > 28) this.vHaut = t;
-      if (v < 1.5 && brake > 0.5 && t - this.vHaut < 3.5) { this.vHaut = -1e9; this.say('frein'); }
-      if (v > 8 && this.slowVu > 0.95 && t - this.derniereVoix > this.attente) { if (this.say('calme')) this.attente = 26 + Math.random() * 20; }
+    if (this.voixOn && this.coach && (froleCar || coachNearMiss) && this.slowVu > 0.95) {
+      const nc = froleCar || coachNearMiss;
+      this.coach.onNearMiss(nc.shape, nc.dir);
     }
     this.vPrec = v;
   }
 
   setMuted(m) {
     this.muted = m;
-    if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.7, this.ctx.currentTime, 0.1);
+    if (this.master && this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.7, this.ctx.currentTime, 0.1);
+    if (m && typeof window !== 'undefined' && typeof window.__wxStopVoice === 'function') {
+      window.__wxStopVoice(true);
+    }
+    if (this.radioEl) {
+      try { this.radioEl.volume = m ? 0 : (this.curVoiceSrc ? 0.25 : 1); } catch (_) {}
+    }
   }
-  suspend() { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); if (this.radioEl) this.radioEl.pause(); }
-  resume() { if (this.ctx && this.ctx.state === 'suspended' && !this.muted) this.ctx.resume(); if (this.radioEl && this.radioOn) { const p = this.radioEl.play(); if (p && p.catch) p.catch(() => {}); } }
+  getRecordStream() {
+    if (!this.ctx || !this.comp || typeof this.ctx.createMediaStreamDestination !== 'function') return null;
+    if (!this.recDest) {
+      this.recDest = this.ctx.createMediaStreamDestination();
+      this.comp.connect(this.recDest);
+    }
+    return this.recDest.stream;
+  }
+  suspend() { if (this.ctx && (!this.ctx.state || this.ctx.state === 'running') && typeof this.ctx.suspend === 'function') { try { this.ctx.suspend(); } catch {} } if (this.radioEl) this.radioEl.pause(); }
+  resume() { if (this.ctx && (!this.ctx.state || this.ctx.state === 'suspended') && !this.muted && typeof this.ctx.resume === 'function') { try { this.ctx.resume(); } catch {} } if (this.radioEl && this.radioOn) { const p = this.radioEl.play(); if (p && p.catch) p.catch(() => {}); } }
 }

@@ -34,48 +34,55 @@ const qmul = (a, b, o) => { const ax = a[0], ay = a[1], az = a[2], aw = a[3], bx
 // Barème. pts : points ; nom : libellé affiché ; m : masse (kg), un objet de 300 kg ou plus freine et abîme la voiture ;
 // vMin : en dessous de cette vitesse l'objet résiste ; perte : part de vitesse perdue ; mat : matière (éclats et bruit).
 const TYPES = {
-  palmier:      { id: 1,  nom: 'Palm tree',       pts: 400, m: 900, vMin: 7,   perte: 0.14, mat: 'bois' },
-  lampadaire:   { id: 2,  nom: 'Street lamp',     pts: 300, m: 320, vMin: 5,   perte: 0.08, mat: 'metal', elec: 1 },
-  lampe:        { id: 3,  nom: 'Lamp post',       pts: 200, m: 120, vMin: 3,   perte: 0.04, mat: 'metal', elec: 1 },
-  banc:         { id: 4,  nom: 'Bench',           pts: 150, m: 60,  vMin: 2,   perte: 0.02, mat: 'bois' },
-  corbeille:    { id: 5,  nom: 'Trash bin',       pts: 80,  m: 20,  vMin: 1,   perte: 0.01, mat: 'metal' },
-  jardiniere:   { id: 6,  nom: 'Planter',         pts: 120, m: 140, vMin: 3,   perte: 0.03, mat: 'pierre' },
-  parasol:      { id: 7,  nom: 'Parasol',         pts: 100, m: 8,   vMin: 1,   perte: 0.005, mat: 'toile' },
-  parasolT:     { id: 8,  nom: 'Parasol',         pts: 100, m: 12,  vMin: 1,   perte: 0.005, mat: 'toile' },
-  transat:      { id: 9,  nom: 'Sunbed',          pts: 60,  m: 10,  vMin: 1,   perte: 0.005, mat: 'toile' },
-  serviette:    { id: 10, nom: 'Towel',           pts: 20,  m: 1,   vMin: 3,   perte: 0,    mat: 'toile' },
-  table:        { id: 11, nom: 'Table',           pts: 80,  m: 25,  vMin: 1,   perte: 0.01, mat: 'bois' },
-  chaise:       { id: 12, nom: 'Chair',           pts: 40,  m: 6,   vMin: 1,   perte: 0.004, mat: 'bois' },
-  bac:          { id: 13, nom: 'Planter',         pts: 120, m: 150, vMin: 3,   perte: 0.03, mat: 'plante' },
-  muretJ:       { id: 14, nom: 'Garden wall',     pts: 150, m: 260, vMin: 4,   perte: 0.05, mat: 'pierre' },
-  haie:         { id: 15, nom: 'Hedge',           pts: 60,  m: 40,  vMin: 1,   perte: 0.01, mat: 'plante' },
-  parcmetre:    { id: 16, nom: 'Parking meter',   pts: 120, m: 35,  vMin: 2,   perte: 0.01, mat: 'metal' },
-  borne:        { id: 17, nom: 'Fire hydrant',    pts: 350, m: 300, vMin: 4,   perte: 0.06, mat: 'metal', geyser: 1 },
-  feu:          { id: 18, nom: 'Traffic light',   pts: 500, m: 380, vMin: 6,   perte: 0.10, mat: 'metal', elec: 1 },
-  abribus:      { id: 19, nom: 'Bus shelter',     pts: 600, m: 450, vMin: 2.5, perte: 0.12, mat: 'verre' },
-  boiteLettres: { id: 20, nom: 'Mailbox',         pts: 180, m: 90,  vMin: 2,   perte: 0.03, mat: 'metal' },
-  poste:        { id: 21, nom: 'Lifeguard tower', pts: 700, m: 700, vMin: 2.5, perte: 0.16, mat: 'bois' },
-  kiosque:      { id: 22, nom: 'Kiosk',           pts: 800, m: 800, vMin: 2.5, perte: 0.18, mat: 'bois' },
-  planches:     { id: 23, nom: 'Surfboards',      pts: 300, m: 70,  vMin: 2,   perte: 0.02, mat: 'bois' },
-  mat:          { id: 24, nom: 'Flagpole',        pts: 150, m: 40,  vMin: 2,   perte: 0.02, mat: 'metal' },
-  volley:       { id: 25, nom: 'Volleyball net',  pts: 250, m: 30,  vMin: 2,   perte: 0.02, mat: 'toile' },
-  catamaran:    { id: 26, nom: 'Catamaran',       pts: 700, m: 350, vMin: 2.5, perte: 0.12, mat: 'bois' },
-  bar:          { id: 27, nom: 'Beach bar',       pts: 900, m: 900, vMin: 2.5, perte: 0.20, mat: 'bois' },
-  guirlande:    { id: 28, nom: 'String lights',   pts: 50,  m: 1,   vMin: 0,   perte: 0,    mat: 'verre', elec: 1 },
+  palmier:      { id: 1,  nom: '大王椰树',       pts: 400, m: 900, vMin: 7,   perte: 0.14, mat: 'bois' },
+  lampadaire:   { id: 2,  nom: '沿江路灯',       pts: 300, m: 320, vMin: 5,   perte: 0.08, mat: 'metal', elec: 1 },
+  lampe:        { id: 3,  nom: '玉兰华灯',       pts: 240, m: 140, vMin: 3,   perte: 0.04, mat: 'metal', elec: 1 },
+  banc:         { id: 4,  nom: '江边麻石凳',     pts: 150, m: 90,  vMin: 2,   perte: 0.02, mat: 'pierre' },
+  corbeille:    { id: 5,  nom: '果皮箱',         pts: 80,  m: 20,  vMin: 1,   perte: 0.01, mat: 'metal' },
+  jardiniere:   { id: 6,  nom: '麻石花基',       pts: 120, m: 140, vMin: 3,   perte: 0.03, mat: 'pierre' },
+  parasol:      { id: 7,  nom: '大排档遮阳伞',   pts: 100, m: 8,   vMin: 1,   perte: 0.005, mat: 'toile' },
+  parasolT:     { id: 8,  nom: '大排档遮阳伞',   pts: 100, m: 12,  vMin: 1,   perte: 0.005, mat: 'toile' },
+  transat:      { id: 9,  nom: '折叠躺椅',       pts: 60,  m: 10,  vMin: 1,   perte: 0.005, mat: 'toile' },
+  serviette:    { id: 10, nom: '地摊布',         pts: 20,  m: 1,   vMin: 3,   perte: 0,    mat: 'toile' },
+  table:        { id: 11, nom: '大排档圆桌',     pts: 100, m: 25,  vMin: 1,   perte: 0.01, mat: 'bois' },
+  chaise:       { id: 12, nom: '塑料胶凳',       pts: 50,  m: 4,   vMin: 0.5, perte: 0.003, mat: 'bois' },
+  bac:          { id: 13, nom: '骑楼花箱',       pts: 120, m: 150, vMin: 3,   perte: 0.03, mat: 'plante' },
+  muretJ:       { id: 14, nom: '花基矮墙',       pts: 150, m: 260, vMin: 4,   perte: 0.05, mat: 'pierre' },
+  haie:         { id: 15, nom: '绿化灌木',       pts: 60,  m: 40,  vMin: 1,   perte: 0.01, mat: 'plante' },
+  parcmetre:    { id: 16, nom: '路边咪表',       pts: 120, m: 35,  vMin: 2,   perte: 0.01, mat: 'metal' },
+  borne:        { id: 17, nom: '消防栓',         pts: 350, m: 300, vMin: 4,   perte: 0.06, mat: 'metal', geyser: 1 },
+  feu:          { id: 18, nom: '红绿灯',         pts: 500, m: 380, vMin: 6,   perte: 0.10, mat: 'metal', elec: 1 },
+  abribus:      { id: 19, nom: '公交候车亭',     pts: 600, m: 450, vMin: 2.5, perte: 0.12, mat: 'verre' },
+  boiteLettres: { id: 20, nom: '邮政绿邮筒',     pts: 180, m: 90,  vMin: 2,   perte: 0.03, mat: 'metal' },
+  poste:        { id: 21, nom: '江防瞭望亭',     pts: 700, m: 700, vMin: 2.5, perte: 0.16, mat: 'pierre' },
+  kiosque:      { id: 22, nom: '报刊冷饮士多亭', pts: 800, m: 750, vMin: 2.5, perte: 0.18, mat: 'bois' },
+  planches:     { id: 23, nom: '货运木栈板',     pts: 260, m: 70,  vMin: 2,   perte: 0.02, mat: 'bois' },
+  mat:          { id: 24, nom: '江岸旗杆',       pts: 150, m: 40,  vMin: 2,   perte: 0.02, mat: 'metal' },
+  volley:       { id: 25, nom: '晾晒架',         pts: 200, m: 30,  vMin: 2,   perte: 0.02, mat: 'metal' },
+  catamaran:    { id: 26, nom: '江边舢板',       pts: 700, m: 350, vMin: 2.5, perte: 0.12, mat: 'bois' },
+  bar:          { id: 27, nom: '江畔茶座亭',     pts: 900, m: 900, vMin: 2.5, perte: 0.20, mat: 'bois' },
+  guirlande:    { id: 28, nom: '沿江彩灯串',     pts: 50,  m: 1,   vMin: 0,   perte: 0,    mat: 'verre', elec: 1 },
   // rez-de-chaussée des immeubles : le bâtiment lui-même sert de mur, ce qui y est accroché tombe quand on percute la façade
-  immeuble:     { id: 30, nom: '',                pts: 0,   m: 1e6, mur: 1, mat: 'pierre' },
-  marquise:     { id: 31, nom: 'Canopy',          pts: 200, m: 200, accroche: 1, mat: 'pierre' },
-  auvent:       { id: 32, nom: 'Awning',          pts: 150, m: 30,  accroche: 1, mat: 'toile' },
-  auventT:      { id: 33, nom: 'Awning',          pts: 150, m: 30,  accroche: 1, mat: 'toile' },
-  neon:         { id: 34, nom: 'Neon sign',       pts: 250, m: 20,  accroche: 1, mat: 'verre', elec: 1 },
-  enseigne:     { id: 35, nom: 'Shop sign',       pts: 200, m: 20,  accroche: 1, mat: 'verre', elec: 1 },
+  immeuble:     { id: 30, nom: '',               pts: 0,   m: 1e6, mur: 1, mat: 'pierre' },
+  marquise:     { id: 31, nom: '骑楼雨棚',       pts: 200, m: 200, accroche: 1, mat: 'pierre' },
+  auvent:       { id: 32, nom: '商铺遮阳篷',     pts: 150, m: 30,  accroche: 1, mat: 'toile' },
+  auventT:      { id: 33, nom: '大排档雨篷',     pts: 150, m: 30,  accroche: 1, mat: 'toile' },
+  neon:         { id: 34, nom: '港风霓虹大招牌', pts: 350, m: 25,  accroche: 1, mat: 'verre', elec: 1 },
+  enseigne:     { id: 35, nom: '骑楼灯箱招牌',   pts: 250, m: 20,  accroche: 1, mat: 'verre', elec: 1 },
+  pilier:       { id: 36, nom: '骑楼廊柱',       pts: 450, m: 520, vMin: 5.5, perte: 0.12, mat: 'pierre' },
+  rembarde:     { id: 37, nom: '江堤麻石栏杆',   pts: 300, m: 220, vMin: 3.5, perte: 0.05, mat: 'pierre' },
+  velos:        { id: 38, nom: '老式单车排',     pts: 220, m: 45,  vMin: 1.2, perte: 0.02, mat: 'metal' },
+  barriere:     { id: 39, nom: '铁马护栏',       pts: 160, m: 35,  vMin: 1.5, perte: 0.015, mat: 'metal' },
 };
-const VITRINE = { pts: 500, nom: 'Storefront' }, EVENTRE = { pts: 800, nom: 'Wall smash' }, SAUT = { pts: 250, nom: 'Wall jump' };
+const VITRINE = { pts: 500, nom: '骑楼商铺橱窗' }, EVENTRE = { pts: 800, nom: '撞穿骑楼铺面' }, SAUT = { pts: 250, nom: '飞跃江堤' };
 const cle = (id, s, d) => id * 1099511627776 + Math.round(s * 8) * 4096 + Math.round((d + 250) * 8);
 
 export class Casse {
   constructor({ gl, world, crash, score, sound, palmTex }) {
     this.gl = gl; this.world = world; this.crash = crash; this.score = score; this.sound = sound; this.palmTex = palmTex;
+    this.onDetail = null;
+    this.vehCfg = null;
+    this.playerHp = null;
     world.casse = this;
     this.seed = 20261128;
     // registre du décor proche, refait à chaque reconstruction
@@ -113,15 +120,21 @@ export class Casse {
     this.initGL();
   }
 
+  applyVehicleConfig(cfg, playerHp = null) {
+    this.vehCfg = cfg || null;
+    this.playerHp = playerHp || null;
+  }
+
   rnd() { this.seed = (Math.imul(this.seed, 1664525) + 1013904223) | 0; return (this.seed >>> 0) / 4294967296; }
   get libre() { const c = this.crash; return c.on && !c.playerDyn; }
 
   // ---------- terrain : le socle de world.js, complété ----------
-  // Hauteur du sol. Ajoute la jetée de bois sur pilotis (tous les 1200 m), absente de world.sol.
+  // Hauteur du sol. Ajoute les embarcadères et le grand quai sur pilotis (tous les 1200 m).
   sol(s, d) {
-    if (d > 19.3 && d < 180) {
-      const b = Math.floor(s / 120);
-      if (((b % 10) + 10) % 10 === 4 && Math.abs(s - b * 120 - 60) < 2.5) return 0;
+    if (d > 19.4 && d < 55) {
+      const b = Math.floor(s / 120), bm10 = ((b % 10) + 10) % 10, bm3 = ((b % 3) + 3) % 3;
+      if (bm10 === 4 && d < 52 && Math.abs(s - b * 120 - 60) < 4.5) return 0.16;
+      if (bm3 === 1 && jctDist(b * 120 + 54) > 30 && d < 34.5 && Math.abs(s - b * 120 - 54) < 4.0) return 0.16;
     }
     return this.world.sol(s, d);
   }
@@ -136,7 +149,7 @@ export class Casse {
     let m = w.mur(s, d);
     const jd = jctDist(s);
     if (jd < 16) {
-      // jetée du carrefour : garde-corps du tablier et de la plate-forme, pavillon (son emprise réelle)
+      // pont métallique du carrefour (Haizhu) : garde-corps du tablier et de la plate-forme, pavillon
       if (d > 19.6 && d < 143.3 && jd > 4.95 && jd < 5.35) m = Math.max(m, 1.1);
       if (d >= 143.1 && d < 165.3) {
         if (jd > 14.7 && jd < 15.1) m = Math.max(m, 1.0);
@@ -145,29 +158,31 @@ export class Casse {
         if (d > 156.2 && d < 163.2 && jd < 6) m = Math.max(m, 3.4);
       }
     }
-    if (d > 19.6 && d < 180) {
-      const b = Math.floor(s / 120);
-      if (((b % 10) + 10) % 10 === 4) {
+    if (d > 19.6 && d < 55) {
+      const b = Math.floor(s / 120), bm10 = ((b % 10) + 10) % 10, bm3 = ((b % 3) + 3) % 3;
+      if (bm10 === 4 && d < 52) {
         const u = Math.abs(s - b * 120 - 60);
-        if (u > 2.3 && u < 2.7) m = Math.max(m, 1.0);                 // garde-corps de la jetée de bois
-        if (d > 165 && u < 4.5) m = Math.max(m, 3.2);                 // son pavillon
+        if (u > 4.2 && u < 4.7) m = Math.max(m, 1.0);
+        if (d > 42 && u < 4.5) m = Math.max(m, 3.2);
+      }
+      if (bm3 === 1 && jctDist(b * 120 + 54) > 30 && d > 28 && d < 34.5) {
+        if (Math.abs(s - b * 120 - 54) < 3.8) m = Math.max(m, 3.0);
       }
     }
     return m;
   }
   immeubleEn(s) { for (const o of this.immeubles) if (s >= o.s0 && s <= o.s1) return o; return null; }
-  // La voiture ne peut pas aller en (s, d) : mur, ou marche trop haute (flanc d'une jetée vu du sable).
+  // La voiture ne peut pas aller en (s, d) : mur, ou marche trop haute (flanc d'une jetée vu de l'eau).
   bloque(s, d) {
     const m = this.mur(s, d);
     if (m > 0) return m < 0.5 ? !(this.sautT > 0 || this.y > MURET_HAUT - 0.05) : true;
     return this.sol(s, d) - this.y > 0.5;
   }
-  rivage(s) { const t = this.time; return 73 + 2.6 * Math.sin(s * 0.021) + 1.6 * Math.sin(s * 0.057 + 1.3) + 1.6 * Math.sin(t * 0.6 + s * 0.035) + 0.6 * Math.sin(t * 1.1 + s * 0.11); }
-  // 0 sol dur (chaussée, trottoir, promenade, jetée), 1 sable sec, 2 sable mouillé, 3 eau
+  rivage(s) { return 19.68; }
+  // 0 sol dur (chaussée, trottoir, promenade en granit, pont, quai), 3 eau de la Rivière des Perles
   surface(s, d) {
-    if (d < 19.3 || this.sol(s, d) === 0) return 0;
-    const wl = this.rivage(s);
-    return d > wl + 0.3 ? 3 : d > wl - 6 ? 2 : 1;
+    if (d < 19.65 || this.sol(s, d) >= -0.05) return 0;
+    return 3;
   }
 
   // ---------- registre des objets (appelé par world.js pendant la construction du décor) ----------
@@ -277,7 +292,7 @@ export class Casse {
       const pb = c.pb, sp = Math.hypot(pb.vs, pb.vd, pb.vy);
       if (sp > 95 || (Math.abs(pb.d) > 7.75 && (Math.abs(pb.vd) > 22 || sp > 80))) {
         const k = Math.min(1, 12 / sp); pb.vs *= k; pb.vd *= k; pb.vy *= k;
-        if (!c.fadePhase) { c.fadePhase = 1; this.stats.gardeFou++; }
+        if (!c.fadePhase && !(c.isVoiceHolding && c.isVoiceHolding())) { c.fadePhase = 1; this.stats.gardeFou++; }
       }
       this.y = 0; this.vy = 0; this.air = false; this.pitch = this.roll = this.pw = this.rw = 0; this.derape = 0; this.enlise = 0; this.hors = 0; this.ombre = 0; this.surf = 0;
       this.gPrev = 0; this.sol0 = 0; this.sPrev = p.s; this.dPrev = p.d; this.yawPrev = 0;
@@ -294,7 +309,8 @@ export class Casse {
       p.d += clamp((p.d > 0 ? 6.4 : -6.4) - p.d, -6 * dt, 6 * dt);
     }
     const cy = Math.cos(p.yaw), sy = Math.sin(p.yaw);
-    this.vLacet = (p.yaw - this.yawPrev) / dt; this.yawPrev = p.yaw;
+    const safeDt = Math.max(dt, 1e-4);
+    this.vLacet = (p.yaw - this.yawPrev) / safeDt; this.yawPrev = p.yaw;
     this.hors = smooth(7.0, 9.5, Math.abs(p.d));
     this.ombre = Math.abs(p.d) > 5 ? 1 : 0;
     if (c.on && !c.fadePhase) {
@@ -304,10 +320,10 @@ export class Casse {
       this.pietons(cy, sy);
     }
     this.terrain(dt, input);
-    // loin de tout, ou coincé contre un mur : remise sur la route
+    // loin de tout, ou coincé contre un mur : remise sur la route（慢镜点评语音未播完前暂不切局）
     if (c.on && !c.fadePhase) {
       this.coince = this.tBloc < 0.3 && p.v < 1.2 ? this.coince + dt : Math.max(0, this.coince - dt * 0.5);
-      if (this.coince > 1.4 || p.d < -60 || p.d > 260 || this.noye > 0.9) this.remettre();
+      if ((this.coince > 1.4 || p.d < -60 || p.d > 260 || this.noye > 1.8) && !(c.isVoiceHolding && c.isVoiceHolding())) this.remettre();
     }
     if (!(Number.isFinite(this.y) && Number.isFinite(this.vy) && Number.isFinite(this.pitch) && Number.isFinite(this.roll) && Number.isFinite(p.s) && Number.isFinite(p.d) && Number.isFinite(p.v) && Number.isFinite(p.yaw))) {
       this.stats.invalide++;
@@ -338,22 +354,18 @@ export class Casse {
     }
     const surf = this.surf = this.surface(p.s, p.d);
     this.sol0 = (hF + hR) * 0.5;
-    // adhérence et enlisement
-    if (!this.air) {
-      if (surf === 1) p.v = Math.max(0, p.v - 0.019 * p.v * p.v * dt);
-      else if (surf === 2) p.v = Math.max(0, p.v - 0.014 * p.v * p.v * dt);
-    }
-    if (surf === 3 && this.y < this.sol0 + 0.3) {
+    // 仅珠江江水区域（surf === 3）触发涉水减速与半沉；已清理旧版海滩沙地残留分支
+    if (surf === 3 && this.y < -1.80) {
       if (this.tEau > 1.5 && p.v > 4) this.plouf(p.v);
       this.tEau = 0;
       // l'eau freine, puis la voiture s'enlise pour de bon : plus elle y reste, moins le moteur peut quelque chose
       this.dansEau += dt;
       p.v = Math.min(Math.max(0, p.v - (5 + 1.4 * p.v) * dt), Math.max(0, 16 * (1 - this.dansEau / 1.3)));
-      this.enlise = Math.min(0.42, this.enlise + dt * 0.5);       // les roues disparaissent sous la surface
-      if (p.v < 1.5) this.noye += dt;
+      this.enlise = Math.min(0.18, this.enlise + dt * 0.28);       // demi-immersion dans l'eau
+      if (p.v < 1.5) this.noye += dt / Math.max(0.22, (this.crash && this.crash.ts) || 1);
     } else { this.enlise = Math.max(0, this.enlise - dt * 0.6); this.noye = 0; this.dansEau = Math.max(0, this.dansEau - dt * 2); }
     const gy = this.sol0 - this.enlise;
-    const vg = (gy - this.gPrev) / dt;
+    const vg = clamp((gy - this.gPrev) / Math.max(dt, 1e-4), -25, 25);
     this.gPrev = gy;
     this.vy -= G * dt; this.y += this.vy * dt;
     if (this.y <= gy) {
@@ -403,7 +415,7 @@ export class Casse {
   }
   // Entrée dans l'eau : une grande gerbe.
   plouf(v) {
-    const p = this.world.p, cy = Math.cos(p.yaw), sy = Math.sin(p.yaw), g = this.sol(p.s, p.d), n = Math.floor(clamp(v * 1.7, 14, 52));
+    const p = this.world.p, cy = Math.cos(p.yaw), sy = Math.sin(p.yaw), g = Math.max(this.sol(p.s, p.d), -1.92), n = Math.floor(clamp(v * 1.7, 14, 52));
     for (let i = 0; i < n; i++) {
       const an = this.rnd() * 6.283, sp = 1.5 + this.rnd() * (3 + v * 0.22), lz = 1.2 + this.rnd() * 1.4, lx = (this.rnd() - 0.5) * 2;
       this.grain(1, p.s + lz * cy - lx * sy, g + 0.1, p.d + lz * sy + lx * cy, p.v * cy * 0.35 + Math.cos(an) * sp, 3 + this.rnd() * (3 + v * 0.22), p.v * sy * 0.35 + Math.sin(an) * sp,
@@ -415,6 +427,8 @@ export class Casse {
     this.sound.play('passage_2', { gain: clamp(v / 30, 0.3, 0.9), rate: 0.55 });
     this.sound.play('choc_leger_1', { gain: 0.4, rate: 0.6 });
     this.stats.enlise++;
+    if (this.crash && this.crash.triggerWaterSlow) this.crash.triggerWaterSlow(p.s, p.d, this.y, v);
+    if (this.onDetail) this.onDetail('water', { sub: 'plouf', v });
   }
 
   // Le muret de la promenade : à vive allure et pas trop de biais, la voiture le saute.
@@ -434,6 +448,8 @@ export class Casse {
       this.secousse = Math.max(this.secousse, 0.07);
       this.sound.event('choc', 0.3);
       this.score.casse(SAUT.pts, SAUT.nom); this.stats.sauts++;
+      if (this.crash && this.crash.triggerWaterSlow) this.crash.triggerWaterSlow(p.s, p.d, this.y, p.v);
+      if (this.onDetail) this.onDetail('water', { sub: 'muret', v: p.v });
       return;
     }
   }
@@ -459,16 +475,19 @@ export class Casse {
       this.tBloc = 0;
       if (vn <= 0.05) return;
       if (vn / Math.max(v0, 0.1) > 0.80 && !doux) {
-        // de face : arrêt net, la voiture encaisse
-        p.v = 0;
+        // de face : 先同步刚体速度与扣血，再将运动学速度清零并施加轻度向路心纠偏
+        const massKg = (this.vehCfg && this.vehCfg.massKg) || 1450;
+        if (c.pb && !c.playerDyn) { c.pb.vs = vS; c.pb.vd = vD; }
         if (v0 > 2) {
+          if (this.playerHp) this.playerHp.applyCollisionDamage({ sev: vn, category: 'wall', angleDot: 1.0 });
           if (c.percuteFixe) c.percuteFixe(s0, d0, 1.2, 1e6);
-          else c.crush(c.pb, p.d + sy * DL, 0.55, p.s + cy * DL, -sy, 0, -cy, 0.5 * 1450 * v0 * v0 * 0.3, Math.min(30, v0 * 0.9));
+          else c.crush(c.pb, p.d + sy * DL, 0.55, p.s + cy * DL, -sy, 0, -cy, 0.5 * massKg * v0 * v0 * 0.3, Math.min(30, v0 * 0.9));
           this.sound.event('choc', clamp(v0 / 26, 0.25, 1));
           this.secousse = Math.max(this.secousse, clamp(v0 * 0.012, 0.04, 0.30));
           this.poussiere(s0, this.y + 0.5, d0, 4 + Math.floor(v0 * 0.4), [0.5, 0.47, 0.43], vS * 0.1, vD * 0.1);
           for (let k = 0; k < 6 + v0 * 0.6; k++) this.etincelle(s0, this.y + 0.3 + this.rnd() * 0.5, d0, 0, 0, 3 + v0 * 0.2);
         }
+        if (!c.playerDyn) { p.v = Math.min(v0 * 0.2, 3); p.yaw = clamp(p.yaw + nd * 0.18, -0.45, 0.45); }
       } else {
         // de biais : la vitesse garde sa part le long du mur
         const ts = vS + vn * ns, td = vD + vn * nd;
@@ -514,12 +533,14 @@ export class Casse {
       this.verre(cs, 1.4, face + 0.3, 46, vS * 0.3, 3);
       this.sound.event('choc', 0.85);
       this.score.casse(EVENTRE.pts, EVENTRE.nom); this.stats.eventres++;
+      if (this.onDetail) this.onDetail('facade', { fort: true, vn });
     } else {
       const hw = moyen ? bw * 0.5 - 0.22 : bw * 0.30 + 0.05;
       this.trousL.push({ im: im.k, s: baie, hw, y1: 2.58, y0: moyen ? 0.92 : 0.27, fort: false });
       this.verre(baie, 1.5, face + 0.15, 70, vS * 0.3, 3.5);
       this.sound.play(this.rnd() < 0.5 ? 'verre_1' : 'verre_2', { gain: 0.9, rate: 0.9 + this.rnd() * 0.15 });
       this.score.casse(VITRINE.pts, VITRINE.nom); this.stats.vitrines++;
+      if (this.onDetail) this.onDetail('facade', { fort: false, vn });
     }
     if (this.trousL.length > 24) this.trousL.shift();
     this.majTrous();
@@ -541,7 +562,7 @@ export class Casse {
       for (let k = 0; k < A.length; k += 4) {
         if (!this.touche(A[k] - p.s, A[k + 1] - p.d, A[k + 2], A[k + 3], cy, sy)) continue;
         if (p.v < o.T.vMin) this.resister(A[k], A[k + 1], cy, sy);
-        else { const v = p.v; this.casser(o, v * cy, v * sy, p.s + cy * DL * 0.8, p.d + sy * DL * 0.8); this.choc(o.T, v, A[k], A[k + 1], cy, sy); }
+        else { const v = p.v; this.casser(o, v * cy, v * sy, p.s + cy * DL * 0.8, p.d + sy * DL * 0.8); this.choc(o.T, v, A[k], A[k + 1], cy, sy, o.type); }
         break;
       }
     }
@@ -567,13 +588,24 @@ export class Casse {
     else { if (p.v > 1.5 && this.tSon > 0.3) { this.tSon = 0; this.sound.event('choc', clamp(p.v / 20, 0.1, 0.3)); this.secousse = Math.max(this.secousse, 0.03); } p.v = 0; p.s -= cy * 0.04; p.d -= sy * 0.04; p.d += cy * (r > 0 ? -0.015 : 0.015); this.tBloc = 0; }
   }
   // Ce que l'objet fait à la voiture : un objet lourd la freine et l'abîme.
-  choc(T, v, bs, bd, cy, sy) {
-    const p = this.world.p, c = this.crash, lourd = T.m >= 300;
-    // AU PASSAGE : un objet cassable, même lourd comme un palmier, se brise sans envoyer la voiture en perdition ;
-    // elle prend une bosse et perd de la vitesse. Seuls les murs restent des obstacles pleins.
-    if (lourd && c.percuteFixe) { c.percuteFixe(bs, bd, 0.4, Math.min(T.m, 380)); p.v = Math.max(0, p.v * (1 - T.perte * 0.6)); }
-    else {
-      p.v = Math.max(0, p.v * (1 - T.perte) - (lourd ? 1.2 : 0));
+  choc(T, v, bs, bd, cy, sy, typeName = '') {
+    const p = this.world.p, c = this.crash, cfg = this.vehCfg;
+    const isBarricade = typeName === 'barriere' || typeName === 'rembarde' || typeName === 'borne' || typeName === 'parcmetre' || T.id === 39 || T.id === 37 || T.id === 17;
+    if (this.playerHp) {
+      this.playerHp.applyCollisionDamage({ sev: v, category: T.m >= 480 ? 'wall' : 'prop', angleDot: 0.85, isBarricade });
+    }
+    if (isBarricade && cfg && cfg.barricadeNoSlow) {
+      // 95 老捷达「铁皮耐造王」：撞击铁马/路障/麻石栏杆零减速
+      this.secousse = Math.max(this.secousse, 0.02);
+      return;
+    }
+    const massRatio = clamp(1450 / ((cfg && cfg.massKg) || 1450), 0.55, 1.0);
+    const lourd = T.m >= 300;
+    if (lourd && c.percuteFixe) {
+      c.percuteFixe(bs, bd, 0.4, Math.min(T.m, 380));
+      p.v = Math.max(0, p.v * (1 - T.perte * 0.6 * massRatio));
+    } else {
+      p.v = Math.max(0, p.v * (1 - T.perte * massRatio) - (lourd ? 1.2 * massRatio : 0));
       if (lourd && v > 5) c.crush(c.pb, bd, 0.55, bs, -sy, 0, -cy, 0.5 * T.m * v * v * 0.04, Math.min(26, v * 0.3 * (T.m / 900 + 0.5)));
       else if (T.m >= 60 && v > 8) c.dent(c.pb, clamp(-(bs - p.s) * sy + (bd - p.d) * cy, -0.9, 0.9), 0.45, 2.2, 0.012, 0.25, 0.08);
     }
@@ -657,8 +689,9 @@ export class Casse {
     if (!w.projeter(e.k, vs * kf - uy * kc, vd * kf + ux * kc, toit ? clamp(3 + v * 0.1, 4.5, 6.8) : clamp(2.6 + v * 0.11, 3, 7.5), choc)) return;
     // <<< MANNEQUIN
     this.stats.passants++;
+    if (this.onDetail) this.onDetail('pedestrian', { v, voiture });
     const coureur = Math.abs(vel) > 2.2;
-    this.score.casse(coureur ? 600 : d > 21 && !vel ? 400 : 500, coureur ? 'Jogger' : d > 21 && !vel ? 'Sunbather' : 'Pedestrian');
+    this.score.casse(coureur ? 600 : d > 8 ? 450 : 500, coureur ? '沿江慢跑者' : d > 8 ? '长堤散步市民' : '骑楼行人');
     if (voiture) { p.v *= 0.985; this.secousse = Math.max(this.secousse, 0.02); }
     if (this.tSon > 0.06) { this.tSon = 0; this.sound.play('choc_leger_1', { gain: 0.55, rate: 0.72 + this.rnd() * 0.1 }); }
     // ce qu'il tenait s'envole : chapeau, sac, sandales
@@ -685,8 +718,13 @@ export class Casse {
       for (const k of o.occ) { const e = L.find(x => x.k === k); if (e) this.renverser(e, vs * 0.6 + (this.rnd() - 0.5) * 3, vd * 0.6 + (this.rnd() - 0.5) * 3, this.rnd() - 0.5, false); }
     }
     this.effets(o, vs, vd);
-    if (T.pts) this.score.casse(T.pts, T.nom);
+    if (T.pts) {
+      const isBarricade = o.type === 'barriere' || o.type === 'rembarde' || o.type === 'borne' || o.type === 'parcmetre';
+      const mult = (isBarricade && this.vehCfg && this.vehCfg.barricadePayoutMult) ? this.vehCfg.barricadePayoutMult : 1.0;
+      this.score.casse(Math.round(T.pts * mult), T.nom);
+    }
     this.stats.casses++; this.stats.parType[o.type] = (this.stats.parType[o.type] || 0) + 1;
+    if (this.onDetail) this.onDetail('prop', { type: o.type, nom: T.nom, heavy: T.m >= 300 });
   }
   // Une boîte du décor devient des morceaux : planches pour ce qui est long, panneaux pour ce qui est creux (kiosque, cabine), éclats pour le verre.
   eclater(i, T, vs, vd, cs, cd, part) {
@@ -765,6 +803,7 @@ export class Casse {
     this.score.casse(TYPES.palmier.pts, TYPES.palmier.nom);
     this.sound.event('choc', clamp(0.35 + v / 60, 0.4, 0.8));
     this.stats.casses++; this.stats.palmiers++; this.stats.parType.palmier = (this.stats.parType.palmier || 0) + 1;
+    if (this.onDetail) this.onDetail('prop', { type: 'palmier', nom: TYPES.palmier.nom, heavy: true });
   }
   // >>> ARBRES chute des palmiers
   // Le tronc casse à hauteur de pare-chocs et laisse une souche déchiquetée. À petite vitesse la voiture le pousse devant elle : il bascule vers
@@ -1198,7 +1237,7 @@ export class Casse {
     const w = this.world, p = w.p, c = this.crash;
     this.time = time;
     if (this.secousse > 0) { if (cam && !c.cam.on) cam.shake = Math.max(cam.shake, this.secousse); this.secousse = 0; }
-    this.camY += ((c.playerDyn ? 0 : this.air ? this.sol0 : this.y) - this.camY) * (1 - Math.exp(-dtReel * 5));
+    this.camY += ((c.playerDyn ? 0 : Math.max(-1.90, this.air ? this.sol0 : this.y)) - this.camY) * (1 - Math.exp(-dtReel * 5));
     if (!c.playerDyn && this.y < this.sol0 - this.enlise - 0.02) this.stats.sousSol++;
     if (!c.playerDyn) this.gerbes(dt);
     this.stepChus(dt); this.stepMorceaux(dt); this.stepGrains(dt);
@@ -1223,13 +1262,14 @@ export class Casse {
     if (!surf || this.air || v < 2) { this.orn.fill(NaN); return; }
     const cy = Math.cos(p.yaw), sy = Math.sin(p.yaw), g = this.sol0;
     if (surf === 3) {
+      const gw = Math.max(g, -1.92);
       this.orn.fill(NaN);
       this.eEau += dt * clamp(v * 5, 8, 90);
       while (this.eEau >= 1) {
         this.eEau -= 1;
         const i = Math.floor(this.rnd() * 4), lx = ROUES[i][0], lz = ROUES[i][1], s = p.s + lz * cy - lx * sy, d = p.d + lz * sy + lx * cy, co = (lx > 0 ? 1 : -1) * (2 + this.rnd() * 5);
-        this.grain(1, s, g + 0.1, d, v * cy * (0.3 + this.rnd() * 0.5) - sy * co, 3 + this.rnd() * (4 + v * 0.25), v * sy * (0.3 + this.rnd() * 0.5) + cy * co, 0.5 + this.rnd() * 0.6, 0.03 + this.rnd() * 0.05, 0.85, 0.92, 0.96, 0.8, 0, 1);
-        if (this.rnd() < 0.15) this.grain(0, s, g + 0.3, d, v * cy * 0.3 - sy * co * 0.4, 1.5 + this.rnd() * 2.5, v * sy * 0.3 + cy * co * 0.4, 0.6 + this.rnd() * 0.5, 0.4 + this.rnd() * 0.4, 0.80, 0.86, 0.90, 0.24, 1.4, 0.6);
+        this.grain(1, s, gw + 0.1, d, v * cy * (0.3 + this.rnd() * 0.5) - sy * co, 3 + this.rnd() * (4 + v * 0.25), v * sy * (0.3 + this.rnd() * 0.5) + cy * co, 0.5 + this.rnd() * 0.6, 0.03 + this.rnd() * 0.05, 0.85, 0.92, 0.96, 0.8, 0, 1);
+        if (this.rnd() < 0.15) this.grain(0, s, gw + 0.3, d, v * cy * 0.3 - sy * co * 0.4, 1.5 + this.rnd() * 2.5, v * sy * 0.3 + cy * co * 0.4, 0.6 + this.rnd() * 0.5, 0.4 + this.rnd() * 0.4, 0.80, 0.86, 0.90, 0.24, 1.4, 0.6);
       }
       return;
     }
@@ -1439,7 +1479,7 @@ export class Casse {
       T.length = 0; T.push(0, 1);
       const K = Math.min(5, 1 + Math.floor(Math.hypot(s1 - s0, d1 - d0) / 9));
       for (let i = 1; i < K; i++) T.push(i / K);
-      for (const dc of [7.6, 7.75, -7.6, -7.75, 19.2, 19.3]) { const t = (dc - d0) / (d1 - d0); if (t > 0.002 && t < 0.998) T.push(t); }
+      for (const dc of [7.6, 7.75, -7.6, -7.75, 19.55, 19.68]) { const t = (dc - d0) / (d1 - d0); if (t > 0.002 && t < 0.998) T.push(t); }
       T.sort((x, y) => x - y);
       for (let i = 0; i + 1 < T.length && n < MAXOMBRES; i++) {
         const ta = T[i], tb = T[i + 1];

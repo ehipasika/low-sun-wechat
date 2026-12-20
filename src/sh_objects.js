@@ -22,7 +22,7 @@ void main(){
   vec3 fw = vec3(sin(th), 0.0, cos(th));
   vec3 rt = vec3(cos(th), 0.0, -sin(th));
   vec3 l = aPos * iSize.xyz;
-  if (iSize.w > 8.5) l.xz *= (1.0 - aPos.y);
+  if (iSize.w > 8.5 && iSize.w < 9.5) l.xz *= (1.0 - aPos.y);
   vec3 wp = iPosTh.xyz + fw * l.x + vec3(0.0, l.y, 0.0) + rt * l.z;
   vPos = wp;
   vL = l;
@@ -68,12 +68,12 @@ vec3 glassCol(vec3 I, vec3 N, float seed, vec3 tint, float base){
 }
 vec3 accentCol(float i){
   i = floor(i + 0.5);
-  if (i < 0.5) return vec3(0.79, 0.76, 0.70);
-  if (i < 1.5) return vec3(0.72, 0.30, 0.30);
-  if (i < 2.5) return vec3(0.25, 0.58, 0.55);
-  if (i < 3.5) return vec3(0.80, 0.60, 0.22);
-  if (i < 4.5) return vec3(0.33, 0.50, 0.72);
-  return vec3(0.75, 0.42, 0.52);
+  if (i < 0.5) return vec3(0.11, 0.26, 0.17);
+  if (i < 1.5) return vec3(0.56, 0.18, 0.14);
+  if (i < 2.5) return vec3(0.72, 0.52, 0.20);
+  if (i < 3.5) return vec3(0.24, 0.36, 0.44);
+  if (i < 4.5) return vec3(0.76, 0.74, 0.69);
+  return vec3(0.16, 0.24, 0.42);
 }
 
 void main(){
@@ -122,21 +122,22 @@ void main(){
     sl *= step(0.5, fl) * rectM(vec2(u, 0.5), vec2(faceW * 0.12, 0.0), vec2(faceW * 0.88, 1.0), vec2(fw.x, 1.0)) * (1.0 - par);
     sl *= 1.0 - far;
     alb = base * (0.90 + 0.20 * fbm2(vec2(u * 0.7, y * 0.7) + seed * 40.0));
-    alb *= 1.0 - 0.14 * smoothstep(0.45, 1.0, vnoise(vec2(u * 1.6 + seed * 9.0, y * 0.22)));
+    alb *= 1.0 - 0.16 * smoothstep(0.45, 1.0, vnoise(vec2(u * 1.6 + seed * 9.0, y * 0.22)));
+    alb *= 0.90 + 0.20 * vnoise(vec2(u * 14.0, y * 14.0));
     alb = mix(alb, accentCol(vPar.y), sat(sl) * 0.85);
-    alb = mix(alb, vec3(0.80, 0.78, 0.74), max(frame - win, eb * 0.0));
+    alb = mix(alb, accentCol(vPar.y), max(frame - win, eb * 0.0) * 0.72);
     occ *= 1.0 - 0.62 * max(ebSh, eb);
-    alb = mix(alb, vec3(0.82, 0.80, 0.76), smoothstep(H - 0.24 - fw.y, H - 0.24 + fw.y, y));
+    alb = mix(alb, vec3(0.78, 0.76, 0.71), smoothstep(H - 0.24 - fw.y, H - 0.24 + fw.y, y));
     alb *= mix(0.70, 1.0, smoothstep(0.35, 0.50, y));
     glass = win * (1.0 - mull * 0.92);
     float rs = smoothstep(hw - 0.36, hw - 0.20, bu) + smoothstep(w1 - 0.14, w1 - 0.02, fy);
     float gs = hash21(vec2(bi, fl) + seed * 71.0);
-    gcol = glassCol(I, N, gs, vec3(0.92, 0.97, 1.0), 0.10) * (1.0 - 0.45 * sat(rs));
-    float shop = step(fl, 0.5) * step(0.45, hash21(vec2(bi, 7.0) + seed * 13.0));
-    gcol = mix(gcol, vec3(1.55, 1.02, 0.50) * (0.55 + 0.45 * vnoise(vec2(bu * 5.0, fy * 3.0) + seed * 9.0)), max(shop * 0.72, step(0.90, gs) * step(0.5, fl) * 0.55));
-    alb = mix(alb, vec3(0.80, 0.78, 0.74), win * mull);
+    gcol = glassCol(I, N, gs, vec3(0.92, 0.96, 0.98), 0.10) * (1.0 - 0.45 * sat(rs));
+    float shop = step(fl, 0.5) * step(0.40, hash21(vec2(bi, 7.0) + seed * 13.0));
+    gcol = mix(gcol, vec3(1.75, 1.08, 0.45) * (0.55 + 0.45 * vnoise(vec2(bu * 5.0, fy * 3.0) + seed * 9.0)), max(shop * 0.78, step(0.86, gs) * step(0.5, fl) * 0.58));
+    alb = mix(alb, vec3(0.14, 0.26, 0.18), win * mull);
   } else if (style == 1 && !roof) {
-    // immeuble moyen : bandeaux vitrés, balcons filants en façade
+    // 80-90年代白瓷砖马赛克商业大厦与宾馆
     float fh = 3.2;
     float nfl = max(1.0, floor((H - 1.0) / fh + 0.5));
     float fl = min(floor(y / fh), nfl - 1.0);
@@ -147,23 +148,24 @@ void main(){
     float bi = floor(u / bw);
     float bu = u - (bi + 0.5) * bw;
     float win = rectM(vec2(bu, fy), vec2(-bw * 0.5 + 0.28, 0.95), vec2(bw * 0.5 - 0.28, 2.55), fw) * (1.0 - par);
-    alb = base * (0.90 + 0.18 * fbm2(vec2(u * 0.5, y * 0.5) + seed * 40.0));
-    alb *= 1.0 - 0.12 * smoothstep(0.45, 1.0, vnoise(vec2(u * 1.4 + seed * 9.0, y * 0.2)));
+    float tile = (1.0 - far) * (1.0 - step(0.88, fract(u * 4.5)) * 0.16) * (1.0 - step(0.88, fract(y * 4.5)) * 0.16);
+    alb = base * (0.90 + 0.18 * fbm2(vec2(u * 0.5, y * 0.5) + seed * 40.0)) * tile;
+    alb *= 1.0 - 0.14 * smoothstep(0.45, 1.0, vnoise(vec2(u * 1.4 + seed * 9.0, y * 0.2)));
     glass = win * (1.0 - lineM(bu, 0.03, fw.x) * 0.9);
-    gcol = glassCol(I, N, hash21(vec2(bi, fl) + seed * 71.0), vec3(0.90, 0.96, 1.0), 0.12);
+    gcol = glassCol(I, N, hash21(vec2(bi, fl) + seed * 71.0), vec3(1.05, 0.90, 0.74), 0.14);
     if (frontal) {
       float slab = rectM(vec2(u, fy), vec2(0.4, -0.02), vec2(faceW - 0.4, 0.24), fw);
       float rail = rectM(vec2(u, fy), vec2(0.4, 0.24), vec2(faceW - 0.4, 1.20), fw);
       float bal = lineM(fract(u / 0.14) - 0.5, 0.16, fw.x / 0.14) * (1.0 - far);
       float topr = lineM(fy - 1.20, 0.035, fw.y);
-      alb = mix(alb, vec3(0.80, 0.78, 0.74), max(slab, max(rail * bal * 0.75, topr * step(0.4, u) * step(u, faceW - 0.4))));
+      alb = mix(alb, vec3(0.76, 0.74, 0.70), max(slab, max(rail * bal * 0.75, topr * step(0.4, u) * step(u, faceW - 0.4))));
       glass *= 1.0 - max(slab, rail * 0.55);
       occ *= 1.0 - 0.40 * rectM(vec2(u, fy), vec2(0.4, 2.75), vec2(faceW - 0.4, 3.25), fw * 2.0);
     }
-    alb = mix(alb, vec3(0.80, 0.78, 0.74), smoothstep(H - 0.3 - fw.y, H - 0.3 + fw.y, y));
+    alb = mix(alb, vec3(0.76, 0.74, 0.70), smoothstep(H - 0.3 - fw.y, H - 0.3 + fw.y, y));
     alb *= mix(0.72, 1.0, smoothstep(0.4, 0.6, y));
   } else if (style == 2 && !roof) {
-    // tour de verre
+    // 90年代古铜茶色玻璃幕墙大厦
     float fh = 3.6;
     float fl = floor(y / fh);
     float fy = y - fl * fh;
@@ -174,7 +176,7 @@ void main(){
     float span = 1.0 - smoothstep(0.85 - fw.y, 0.85 + fw.y, fy);
     float crown = smoothstep(H - 2.6 - fw.y, H - 2.6 + fw.y, y);
     float gs = hash21(vec2(bi, fl) + seed * 71.0);
-    vec3 g = glassCol(I, N, gs * 0.6, base * 1.25, 0.26);
+    vec3 g = glassCol(I, N, gs * 0.6, base * vec3(1.30, 1.02, 0.76), 0.28);
     g = mix(g, g * 0.55 + base * 0.05, span);
     gcol = g;
     glass = (1.0 - mullV * 0.85) * (1.0 - crown);
@@ -259,7 +261,7 @@ void main(){
   vec3 col = alb * (SUN_E * ndl * vis * occ + ambient(N) * aoG * mix(0.7, 1.0, occ));
   col = mix(col, gcol, sat(glass));
   if (style == 5) {
-    col = base * 5.0;
+    col = base * 5.2;
     // >>> CARREFOUR feu tricolore vivant (vPar.x = 1 : feu du boulevard, 2 : feu de la rue transversale)
     if (vPar.x > 0.5) {
       float S = floor(vSD.x / 960.0 + 0.5) * 960.0;
@@ -267,6 +269,18 @@ void main(){
       for (int i = 0; i < 3; i++) if (abs(uFeux[i].x - S) < 1.0 && abs(vSD.x - S) < 20.0) etat = uFeux[i].yz;
       float e = vPar.x < 1.5 ? etat.x : etat.y;
       col = (e > 1.5 ? vec3(0.10, 1.0, 0.45) : (e > 0.5 ? vec3(1.0, 0.55, 0.05) : vec3(1.0, 0.07, 0.04))) * 5.0;
+    } else if (max(W, Dp) > 0.45 && H > 0.35 && !roof) {
+      // 90年代港风霓虹灯箱：亮边框 + 汉字笔划感发光字块
+      float bx = min(u, faceW - u), by = min(y, H - y);
+      float rim = 1.0 - smoothstep(0.05, 0.11, min(bx, by));
+      vec2 cu = floor(vec2(u * 2.4, y * 2.4));
+      vec2 cf = fract(vec2(u * 2.4, y * 2.4)) - 0.5;
+      float ch = step(0.36, hash21(cu + seed * 37.0)) * step(abs(cf.x), 0.34) * step(abs(cf.y), 0.34);
+      float st = max(step(abs(cf.x), 0.10), step(abs(cf.y), 0.10)) * ch;
+      float pad = step(0.16, bx) * step(0.16, by);
+      vec3 bg = base * 0.75 + vec3(0.12);
+      vec3 fg = mix(base, vec3(1.0, 0.90, 0.55), 0.35) * 6.5;
+      col = mix(bg, fg, max(rim, pad * st));
     }
     // <<< CARREFOUR
   }
@@ -299,10 +313,19 @@ out vec2 vCut;                        // tronc : hauteur dans la zone d'éclats 
 // (peu de sorties, et aucune marquée « flat » : sur une puce à tuiles, chaque flottant sorti par sommet se paie)
 const float ECL = 0.20;               // demi-hauteur de la zone d'éclats autour de la cassure (comme ECLAT dans casse.js)
 vec3 rotq(vec4 q, vec3 v){ return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
-float rayon(float h){ return mix(0.205, 0.108, pow(h, 0.85)) + 0.11 * exp(-h * 16.0) + 0.05 * smoothstep(0.90, 0.97, h); }
-vec2 courbe(float h, vec2 lean, float rot){ return lean * pow(h, 1.7) + vec2(cos(rot * 5.0), sin(rot * 5.0)) * (0.75 * h * (1.0 - h)); }
+float rayon(float h, float th, float banyan, float rot){
+  float pr = mix(0.205, 0.108, pow(h, 0.85)) + 0.11 * exp(-h * 16.0) + 0.05 * smoothstep(0.90, 0.97, h);
+  float br = mix(0.35, 0.27, pow(h, 0.72)) + 0.22 * exp(-h * 5.2) * (0.72 + 0.34 * cos(th * 5.0 + rot * 3.0)) + 0.12 * smoothstep(0.76, 0.98, h);
+  br *= 1.0 + 0.10 * sin(th * 6.0 + h * 4.5);
+  return mix(pr, br, banyan);
+}
+vec2 courbe(float h, vec2 lean, float rot, float banyan){
+  float pw = mix(1.7, 1.35, banyan), bow = mix(0.75, 0.32, banyan);
+  return lean * pow(h, pw) + vec2(cos(rot * 5.0), sin(rot * 5.0)) * (bow * h * (1.0 - h));
+}
 void main(){
   float H = iPosH.w, rot = iPar.x, sc = iPar.w, mode = iFall.z, hc = iBase.w;
+  float banyan = mode > 2.5 ? 0.0 : step(1.7592, rot);
   vec2 lean = iPar.yz;
   float c = cos(rot), s = sin(rot);
   float kc = floor(aKind + 0.01), fi = fract(aKind + 0.001) * 64.0;
@@ -326,19 +349,20 @@ void main(){
       float cap = aPos.y < -0.5 ? 1.0 : aPos.y > 1.5 ? 2.0 : 0.0;
       float h0 = mode > 0.5 && mode < 1.5 ? (hc - ECL) / H : 0.0, h1 = mode > 1.5 ? (hc + ECL) / H : 1.0;
       float hh = mix(h0, h1, clamp(aPos.y, 0.0, 1.0));
+      float th = atan(aPos.z, aPos.x);
       if (cap > 0.5) {
         // bouchon : le cœur du bois, en retrait dans la zone d'éclats ; il n'existe que du côté de la cassure
         vide = mode < 0.5 || (mode < 1.5) != (cap < 1.5);
         float ctr = step(dot(aPos.xz, aPos.xz), 0.25);
         hh = (mode < 1.5 ? hc + ECL * 0.45 : hc - ECL * 0.45) / H;
-        float rr = rayon(hh) * 0.985;
-        vec2 bend = courbe(hh, lean, rot);
+        float rr = rayon(hh, th, banyan, rot) * 0.985;
+        vec2 bend = courbe(hh, lean, rot, banyan);
         pl = vec3(aPos.x * rr + bend.x, hh * H - ctr * ECL * (mode < 1.5 ? 0.9 : 0.45), aPos.z * rr + bend.y);
         n = vec3(aPos.x * 0.6, cap < 1.5 ? -1.0 : 1.0, aPos.z * 0.6);
         uv = aPos.xz;
       } else {
-        float rr = rayon(hh);
-        vec2 bend = courbe(hh, lean, rot);
+        float rr = rayon(hh, th, banyan, rot);
+        vec2 bend = courbe(hh, lean, rot, banyan);
         pl = vec3(aPos.x * rr + bend.x, hh * H, aPos.z * rr + bend.y);
         n = vec3(aPos.x, 0.0, aPos.z);
         uv = vec2(aUV.x, hh * H);
@@ -347,26 +371,73 @@ void main(){
       cut.y = hh;
       tt = clamp((hh * H - hc) / max(H - hc, 0.1), 0.0, 1.0);
     } else {
-      vec3 p = aPos * sc;
+      vec3 p = aPos * sc, nl = aNrm;
       float u2 = aUV.y * aUV.y;
       if (kc < 2.5) {
-        p.y += sin(uTime * 1.4 + rot * 7.0 + aUV.y * 2.5) * 0.11 * u2 * sc;
+        if (banyan > 0.5) {
+          float u = aUV.x, v = aUV.y;
+          if (kc < 1.5) {
+            float tier = fi < 12.0 ? 0.0 : fi < 22.0 ? 1.0 : 2.0;
+            float ang = tier < 0.5
+              ? (fi + 0.35 * sin(fi * 2.1 + rot * 2.0)) * 0.523599
+              : tier < 1.5
+                ? (fi - 12.0 + 0.4 + 0.30 * cos(fi * 1.9)) * 0.628318
+                : (fi - 22.0 + 0.25) * 0.897598;
+            float rad = tier < 0.5
+              ? (4.15 + 0.75 * sin(fi * 3.7 + rot)) * sc
+              : tier < 1.5
+                ? (3.10 + 0.55 * cos(fi * 2.9)) * sc
+                : (1.95 + 0.40 * sin(fi * 4.1)) * sc;
+            float wPad = (tier < 0.5 ? 1.15 + 0.55 * sin(v * 3.14159) : tier < 1.5 ? 1.12 + 0.50 * sin(v * 3.14159) : 1.15 + 0.45 * sin(v * 3.14159)) * sc;
+            float yBase = (tier < 0.5 ? 0.35 : tier < 1.5 ? 0.70 : 1.15) * sc;
+            float yPeak = (tier < 0.5 ? 1.65 : tier < 1.5 ? 2.45 : 3.05) * sc;
+            float yTip = (tier < 0.5 ? 0.75 + 0.30 * cos(fi * 2.3) : tier < 1.5 ? 1.75 + 0.25 * sin(fi * 3.1) : 2.55) * sc;
+            float rr = mix(0.20 * sc, rad, v);
+            float yy = mix(mix(yBase, yPeak, sin(v * 1.5708)), yTip, v * v) - abs(u) * (0.42 * sc * sin(v * 2.6 + 0.2));
+            vec2 rd = vec2(cos(ang), sin(ang)), sd = vec2(-rd.y, rd.x);
+            p = vec3(rd.x * rr + sd.x * u * wPad, yy, rd.y * rr + sd.y * u * wPad);
+            p.y += sin(uTime * 1.3 + rot * 6.0 + fi * 1.7 + v * 2.2) * 0.045 * u2 * sc;
+            nl = normalize(vec3(rd.x * (0.15 + 0.55 * v) + sd.x * u * 0.45, 0.82 - 0.22 * abs(u) * v, rd.y * (0.15 + 0.55 * v) + sd.y * u * 0.45));
+          } else {
+            float ri = fi - 29.0;
+            float ang = ri * 0.897598 + 0.42 + 0.25 * sin(fi * 2.3 + rot * 2.0);
+            float rad = (1.15 + 1.35 * fract(fi * 0.43 + rot * 0.37)) * sc;
+            float dropLen = min((2.4 + 2.3 * fract(fi * 0.71)) * sc, max(1.6, H * 0.55));
+            vec2 rd = vec2(cos(ang), sin(ang)), sd = vec2(-rd.y, rd.x);
+            float rw = (0.36 + 0.14 * v) * sc;
+            float sway = sin(uTime * 1.2 + rot * 5.0 + fi * 1.9 + v * 2.5) * 0.09 * v * sc;
+            p = vec3(rd.x * rad + sd.x * (u * rw + sway), 0.75 * sc - v * dropLen, rd.y * rad + sd.y * (u * rw + sway));
+            nl = normalize(vec3(rd.x, 0.15, rd.y));
+          }
+        } else {
+          p.y += sin(uTime * 1.4 + rot * 7.0 + aUV.y * 2.5) * 0.11 * u2 * sc;
+        }
         if (mode > 0.5) {
           // frémissement : chaque palme vibre à sa façon après le choc
           p.y += sin(uTime * 27.0 + fi * 2.1) * iEtat.z * 0.22 * u2 * sc;
           p.xz += vec2(cos(fi * 1.3), sin(fi * 1.3)) * (sin(uTime * 21.0 + fi * 3.7) * iEtat.z * 0.16 * u2 * sc);
           vide = fract(fi * 0.618 + iPlus.y) < iPlus.x;
         }
-      } else vide = iPlus.z > 0.5;
+      } else {
+        if (banyan > 0.5) {
+          vide = false;
+          p = vec3(aPos.x * 6.8, aPos.y * 5.2 + 0.95, aPos.z * 6.8) * sc;
+          p.y += length(p.xz) * 0.42;
+        } else {
+          vide = iPlus.z > 0.5;
+        }
+      }
       vec3 pr = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
       if (mode > 0.5 && kc < 2.5) pr.xz -= iFall.xy * (iEtat.w * u2 * 3.2 * sc);      // les palmes traînent derrière la couronne qui tombe
-      pl = vec3(lean.x, H, lean.y) + pr;
-      n = vec3(aNrm.x * c - aNrm.z * s, aNrm.y, aNrm.x * s + aNrm.z * c);
+      vec2 topBend = courbe(1.0, lean, rot, banyan);
+      pl = vec3(topBend.x, H, topBend.y) + pr;
+      n = vec3(nl.x * c - nl.z * s, nl.y, nl.x * s + nl.z * c);
       if (mode > 1.5) vide = true;
     }
     if (mode > 0.5 && mode < 1.5) {
       // morceau abattu : il tourne d'un bloc autour de son bout cassé, fléchit (bout qui fouette) et se cambre (milieu qui plie)
-      vec2 b0 = courbe(hc / H, lean, rot);
+      vec2 b0 = courbe(hc / H, lean, rot, banyan);
+      vec2 topBend = courbe(1.0, lean, rot, banyan);
       float L = H - hc;
       vec3 rel = pl - vec3(b0.x, hc, b0.y);
       rel.xz += iFall.xy * (L * (iEtat.x * tt * tt + iPlus.w * 4.0 * tt * (1.0 - tt)));
@@ -374,7 +445,7 @@ void main(){
       n = rotq(iQuat, n);
       if (kc > 0.5 && kc < 2.5) {
         // couronne : au sol, les palmes du dessus s'affaissent et s'étalent, celles du dessous s'écrasent
-        vec3 cw = iBase.xyz + rotq(iQuat, vec3(lean.x - b0.x + iFall.x * L * iEtat.x, L, lean.y - b0.y + iFall.y * L * iEtat.x));
+        vec3 cw = iBase.xyz + rotq(iQuat, vec3(topBend.x - b0.x + iFall.x * L * iEtat.x, L, topBend.y - b0.y + iFall.y * L * iEtat.x));
         vec3 off = wp - cw;
         float k = iEtat.y, up = max(off.y, 0.0);
         float dy = up * k * (0.20 + 0.50 * aUV.y * sqrt(aUV.y));              // le pied de la palme tient, son bout retombe en arc
@@ -389,7 +460,7 @@ void main(){
   vPos = wp;
   vN = n;
   vUV = uv;
-  vKind = aKind + 4.0 * mode + 16.0 * floor(fract(iPlus.y) * 64.0);
+  vKind = aKind + 4.0 * mode + 16.0 * floor(fract(iPlus.y) * 64.0) + 2048.0 * banyan;
   vCut = cut;
   gl_Position = vide ? vec4(2.0, 2.0, 2.0, 1.0) : uViewProj * vec4(wp, 1.0);
 }
@@ -416,7 +487,8 @@ void main(){
   vec3 I = toF / dist;
   if (dist < 3.4 && hash21(gl_FragCoord.xy) > (dist - 1.5) / 1.9) discard;      // CASSE : la caméra suit la voiture entre les palmiers, un tronc qui la frôle s'efface
   vec3 N = normalize(vN);
-  float g64 = floor(vKind * 0.0625 + 0.0005), km = vKind - 16.0 * g64, graine = g64 / 64.0;
+  float isBanyan = step(1536.0, vKind), vk = vKind - 2048.0 * isBanyan;
+  float g64 = floor(vk * 0.0625 + 0.0005), km = vk - 16.0 * g64, graine = g64 / 64.0;
   float mode = floor(km * 0.25 + 0.001), kl = km - 4.0 * mode, kc = floor(kl + 0.01);
   vec3 col;
   if (kc < 0.5) {
@@ -436,57 +508,108 @@ void main(){
         if (e < 0.0) discard;
         frais = max(frais, 1.0 - smoothstep(0.0, 0.035, e));                       // tranche claire au bord de la déchirure
       }
-      // écorce : des anneaux serrés (les cicatrices des palmes), des fibres, un pied plus sombre, du vert-de-gris sous la couronne
-      float w = vnoise(vec2(an * 16.0, hm * 1.3));
-      float ph = hm * (7.5 + 3.5 * vCut.y) + (w - 0.5) * 0.45;
-      float fr = fract(ph), id = floor(ph);
-      float net = 1.0 - sat(fwidth(ph) * 1.6);                                     // au loin les anneaux se fondent
-      float lip = mix(0.84, smoothstep(0.0, 0.22, fr) * (1.0 - smoothstep(0.86, 1.0, fr)), net);
-      alb = vec3(0.35, 0.300, 0.245) * (0.88 + 0.22 * hash11(id * 1.7 + graine * 13.0) * net);
-      alb *= 0.70 + 0.30 * lip;
-      alb *= 0.78 + 0.44 * vnoise(vec2(an * 44.0, hm * 2.4));
-      alb = mix(alb, alb * vec3(0.78, 0.88, 0.66), smoothstep(0.82, 1.0, vCut.y) * 0.6);
-      alb *= mix(0.72, 1.0, smoothstep(0.0, 0.07, vCut.y)) * mix(1.0, 0.62, smoothstep(0.93, 1.0, vCut.y));
-      if (mode < 0.5 || mode > 1.5) N = normalize(N + vec3(0.0, (fr - 0.45) * 0.55 * net, 0.0));      // debout, chaque anneau fait un léger bourrelet
+      if (isBanyan > 0.5) {
+        // 细叶榕老树皮：纵裂灰褐粗皮、气根板根纹理、近地苔痕与树冠荫影
+        float ridge = vnoise(vec2(an * 24.0 + sin(hm * 1.4) * 0.4, hm * 1.9 + graine * 7.0));
+        float fine = vnoise(vec2(an * 62.0, hm * 5.5 + graine * 13.0));
+        alb = mix(vec3(0.22, 0.19, 0.16), vec3(0.35, 0.31, 0.26), ridge) * (0.76 + 0.44 * fine);
+        alb = mix(alb, vec3(0.15, 0.22, 0.11), smoothstep(0.28, 0.0, vCut.y) * 0.42);
+        alb *= mix(0.66, 1.0, smoothstep(0.0, 0.08, vCut.y)) * mix(1.0, 0.54, smoothstep(0.82, 1.0, vCut.y));
+        if (mode < 0.5 || mode > 1.5) N = normalize(N + vec3((ridge - 0.5) * 0.35, 0.0, (fine - 0.5) * 0.35));
+      } else {
+        // écorce : des anneaux serrés (les cicatrices des palmes), des fibres, un pied plus sombre, du vert-de-gris sous la couronne
+        float w = vnoise(vec2(an * 16.0, hm * 1.3));
+        float ph = hm * (7.5 + 3.5 * vCut.y) + (w - 0.5) * 0.45;
+        float fr = fract(ph), id = floor(ph);
+        float net = 1.0 - sat(fwidth(ph) * 1.6);                                     // au loin les anneaux se fondent
+        float lip = mix(0.84, smoothstep(0.0, 0.22, fr) * (1.0 - smoothstep(0.86, 1.0, fr)), net);
+        alb = vec3(0.45, 0.43, 0.39) * (0.88 + 0.22 * hash11(id * 1.7 + graine * 13.0) * net);
+        alb *= 0.70 + 0.30 * lip;
+        alb *= 0.78 + 0.44 * vnoise(vec2(an * 44.0, hm * 2.4));
+        alb = mix(alb, vec3(0.14, 0.32, 0.11), smoothstep(0.84, 0.96, vCut.y) * 0.85);
+        alb *= mix(0.72, 1.0, smoothstep(0.0, 0.07, vCut.y)) * mix(1.0, 0.62, smoothstep(0.93, 1.0, vCut.y));
+        if (mode < 0.5 || mode > 1.5) N = normalize(N + vec3(0.0, (fr - 0.45) * 0.55 * net, 0.0));      // debout, chaque anneau fait un léger bourrelet
+      }
       if (frais > 0.0) alb = mix(alb, vec3(0.66, 0.52, 0.31) * (0.62 + 0.6 * vnoise(vec2(an * 70.0, hm * 6.0))), frais);
     }
     float ndl = max(dot(N, uSunDir), 0.0);
     col = alb * (SUN_E * ndl + ambient(N)) * ombre;
   } else if (kc > 2.5) {
-    // noix de coco : vertes ou brunes, à l'ombre de la couronne
-    float hn = hash11(vUV.x * 71.0 + 3.0);
-    vec3 alb = mix(vec3(0.150, 0.095, 0.045), vec3(0.150, 0.170, 0.050), step(0.45, hn)) * (0.8 + 0.4 * vnoise(vPos.xy * 30.0));
-    float ndl = max(dot(N, uSunDir), 0.0);
-    vec3 Hh = normalize(uSunDir - I);
-    col = alb * (SUN_E * ndl * 0.8 + ambient(N) * 0.7) + SUN_E * pow(max(dot(N, Hh), 0.0), 30.0) * 0.05 * ndl;
+    if (isBanyan > 0.5) {
+      // 榕树粗壮主枝：冠下暗褐木质斜枝
+      float bark = vnoise(vPos.xz * 7.0 + vPos.y * 4.0);
+      vec3 alb = mix(vec3(0.19, 0.16, 0.13), vec3(0.31, 0.26, 0.21), bark);
+      float ndl = max(dot(N, uSunDir), 0.0);
+      col = alb * (SUN_E * ndl * 0.45 + ambient(N) * 0.55);
+    } else {
+      // noix de coco : vertes ou brunes, à l'ombre de la couronne
+      float hn = hash11(vUV.x * 71.0 + 3.0);
+      vec3 alb = mix(vec3(0.150, 0.095, 0.045), vec3(0.150, 0.170, 0.050), step(0.45, hn)) * (0.8 + 0.4 * vnoise(vPos.xy * 30.0));
+      float ndl = max(dot(N, uSunDir), 0.0);
+      vec3 Hh = normalize(uSunDir - I);
+      col = alb * (SUN_E * ndl * 0.8 + ambient(N) * 0.7) + SUN_E * pow(max(dot(N, Hh), 0.0), 30.0) * 0.05 * ndl;
+    }
   } else {
     float u = vUV.x, v = vUV.y;
     float au = abs(u);
     if (vCut.x < 0.999 && hash21(gl_FragCoord.xy + 17.0) > vCut.x) discard;       // palme détachée qui s'efface
     float fid = floor((kl - kc) * 64.0 + 0.5), hv = hash11(fid * 3.7 + 1.3);
-    float fl = v * 40.0 + au * 3.0;
-    // contour de la palme, folioles inégales et pointues
-    float prof = (sin(PI * pow(v, 0.72)) * 0.96 + 0.04) * (0.80 + 0.20 * hash11(floor(fl) + fid * 31.0));
-    float e = sat(au / max(prof, 0.05));
-    float tri = abs(fract(fl) - 0.5) * 2.0;
-    float t0 = mix(0.12, 0.60, e * e);
-    float comb = smoothstep(t0, t0 + 0.22, tri);
-    comb = mix(comb, 0.92 - 0.50 * e * e, sat(fwidth(fl) * 1.5));
-    float edge = 1.0 - smoothstep(prof - 0.06, prof, au);
-    float rachis = 1.0 - smoothstep(0.03, 0.07, au);
-    float a = edge * max(comb, rachis);
-    if (a < 0.5) discard;
-    if (dot(N, -I) < 0.0) N = -N;
-    vec3 alb = mix(vec3(0.045, 0.080, 0.020), vec3(0.105, 0.140, 0.035), v) * (0.80 + 0.40 * hv);
-    alb = mix(alb, vec3(0.150, 0.135, 0.035), smoothstep(0.72, 1.0, hv) * 0.45 + smoothstep(0.70, 1.0, e) * 0.22);      // palmes plus jaunes, pointes qui sèchent
-    alb = mix(alb, vec3(0.115, 0.085, 0.045) * (0.80 + 0.40 * hv), step(1.5, kc));
-    alb = mix(alb, vec3(0.135, 0.140, 0.050), rachis * 0.6);
-    float ndl = abs(dot(N, uSunDir));
-    float back = pow(max(dot(I, uSunDir), 0.0), 3.0);
-    col = alb * (SUN_E * (ndl * 0.70 + back * 0.32 + pow(max(dot(I, uSunDir), 0.0), 9.0) * 0.40 * smoothstep(0.55, 1.0, e)) + ambient(N) * 0.55);
-    vec3 Hh = normalize(uSunDir - I);
-    col += SUN_E * pow(max(dot(N, Hh), 0.0), 26.0) * 0.14 * (0.6 + 0.8 * tri);
-    col *= mix(0.40, 1.0, smoothstep(0.0, 0.45, v));
+    if (isBanyan > 0.5) {
+      if (kc >= 1.5) {
+        // 气生根（垂丝状气根帘）
+        float sway = sin(v * 5.0 + fid * 1.7 + graine * 9.0) * 0.95;
+        float strand = sin(u * 13.5 + sway) * 0.72 + sin(u * 27.0 - sway * 0.6) * 0.35;
+        float env = smoothstep(1.0, 0.55, au) * smoothstep(0.0, 0.08, v) * smoothstep(1.0, 0.72, v);
+        if (strand * env < 0.24) discard;
+        if (dot(N, -I) < 0.0) N = -N;
+        vec3 alb = mix(vec3(0.24, 0.19, 0.14), vec3(0.38, 0.30, 0.22), 0.5 + 0.5 * sin(u * 11.0 + v * 4.0));
+        alb *= mix(0.75, 1.08, v);
+        float ndl = abs(dot(N, uSunDir));
+        float back = pow(max(dot(I, uSunDir), 0.0), 3.0);
+        col = alb * (SUN_E * (ndl * 0.55 + back * 0.28) + ambient(N) * 0.52);
+      } else {
+        // 细叶榕茂密小叶簇
+        vec2 lp = vec2(u * 4.4 + fid * 0.31, v * 6.0 + graine * 5.0);
+        float ell = length(vec2(u * 0.92, (v - 0.52) * 1.85));
+        float n1 = vnoise(lp * 2.8), n2 = vnoise(lp * 6.9);
+        float leafMask = smoothstep(1.02, 0.68, ell) * (0.56 + 0.55 * n1 + 0.25 * n2);
+        if (leafMask < 0.50) discard;
+        if (dot(N, -I) < 0.0) N = -N;
+        vec3 Nl = normalize(N + vec3((n2 - 0.5) * 0.35, 0.15 * n1, (n1 - 0.5) * 0.35));
+        vec3 alb = mix(vec3(0.048, 0.120, 0.028), vec3(0.145, 0.245, 0.052), sat(n1 * 0.75 + v * 0.35)) * (0.82 + 0.36 * hv);
+        alb = mix(alb, vec3(0.18, 0.27, 0.065), smoothstep(0.70, 1.0, n2) * 0.28);
+        float ndl = abs(dot(Nl, uSunDir));
+        float back = pow(max(dot(I, uSunDir), 0.0), 3.5);
+        col = alb * (SUN_E * (ndl * 0.72 + back * 0.36) + ambient(Nl) * 0.58);
+        vec3 Hh = normalize(uSunDir - I);
+        col += SUN_E * pow(max(dot(Nl, Hh), 0.0), 22.0) * 0.10 * (0.5 + 0.7 * n2);
+        col *= mix(0.45, 1.0, smoothstep(0.0, 0.32, v));
+      }
+    } else {
+      float fl = v * 40.0 + au * 3.0;
+      // contour de la palme, folioles inégales et pointues
+      float prof = (sin(PI * pow(v, 0.72)) * 0.96 + 0.04) * (0.80 + 0.20 * hash11(floor(fl) + fid * 31.0));
+      float e = sat(au / max(prof, 0.05));
+      float tri = abs(fract(fl) - 0.5) * 2.0;
+      float t0 = mix(0.12, 0.60, e * e);
+      float comb = smoothstep(t0, t0 + 0.22, tri);
+      comb = mix(comb, 0.92 - 0.50 * e * e, sat(fwidth(fl) * 1.5));
+      float edge = 1.0 - smoothstep(prof - 0.06, prof, au);
+      float rachis = 1.0 - smoothstep(0.03, 0.07, au);
+      float a = edge * max(comb, rachis);
+      if (a < 0.5) discard;
+      if (dot(N, -I) < 0.0) N = -N;
+      vec3 alb = mix(vec3(0.045, 0.080, 0.020), vec3(0.105, 0.140, 0.035), v) * (0.80 + 0.40 * hv);
+      alb = mix(alb, vec3(0.150, 0.135, 0.035), smoothstep(0.72, 1.0, hv) * 0.45 + smoothstep(0.70, 1.0, e) * 0.22);      // palmes plus jaunes, pointes qui sèchent
+      alb = mix(alb, vec3(0.115, 0.085, 0.045) * (0.80 + 0.40 * hv), step(1.5, kc));
+      alb = mix(alb, vec3(0.135, 0.140, 0.050), rachis * 0.6);
+      float ndl = abs(dot(N, uSunDir));
+      float back = pow(max(dot(I, uSunDir), 0.0), 3.0);
+      col = alb * (SUN_E * (ndl * 0.70 + back * 0.32 + pow(max(dot(I, uSunDir), 0.0), 9.0) * 0.40 * smoothstep(0.55, 1.0, e)) + ambient(N) * 0.55);
+      vec3 Hh = normalize(uSunDir - I);
+      col += SUN_E * pow(max(dot(N, Hh), 0.0), 26.0) * 0.14 * (0.6 + 0.8 * tri);
+      col *= mix(0.40, 1.0, smoothstep(0.0, 0.45, v));
+    }
   }
   o = enc(applyHaze(col, I, dist), 1.0);
 }

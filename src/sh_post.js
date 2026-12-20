@@ -77,6 +77,8 @@ uniform float uExposure;
 uniform float uBloomK;
 uniform float uRays;
 uniform float uTime;
+uniform float uMenuBlur;
+uniform vec2 uMenuDir;
 // >>> PROFONDEUR de champ des plans de crash
 uniform highp sampler2D uDepth;
 uniform vec3 uDof;         // distance de mise au point (m), ouverture (0 : tout est net), rayon maximal du flou (en hauteur d'image)
@@ -105,6 +107,31 @@ void main(){
       ws += w;
     }
     col = acc / ws;
+  }
+  // 首页 3D 车祸实时动态模糊滤镜：径向冲击速度场 + 相机摇镜拖影，14 抽头抖动快门，高光拖尾
+  if (uMenuBlur > 0.0005) {
+    vec2 focusC = vec2(0.62, 0.48);
+    vec2 dFocus = (uv - focusC) * vec2(uAspect, 1.0);
+    float focusProtect = mix(0.42, 1.0, smoothstep(0.08, 0.48, length(dFocus)));
+    vec2 rad = (uv - uVP) * 0.72;
+    vec2 mVec = (rad + uMenuDir) * (uMenuBlur * focusProtect);
+    float mLen = length(mVec);
+    if (mLen > 0.14) mVec *= 0.14 / mLen;
+    if (mLen > 0.0005) {
+      float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      vec3 accM = col;
+      float wsM = 1.0;
+      for (int i = 1; i <= 14; i++) {
+        float t = (float(i) - 0.5 + j) / 14.0 - 0.35;
+        vec2 suv = clamp(uv - mVec * t, vec2(0.001), vec2(0.999));
+        vec3 s = dec(texture(uScene, suv).rgb);
+        float lum = max(s.r, max(s.g, s.b));
+        float w = (1.0 - 0.45 * abs(t)) * (1.0 + 0.28 * min(lum, 6.0));
+        accM += s * w;
+        wsM += w;
+      }
+      col = accM / wsM;
+    }
   }
   // >>> PROFONDEUR de champ : comme une longue focale ouverte, le sujet est net, le fond et le premier plan fondent
   if (uDof.y > 0.0) {

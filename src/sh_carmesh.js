@@ -7,12 +7,13 @@ import { DETAIL_GLSL } from './sh_car.js';
 
 // Numéros de matière, dans l'ordre de carmesh.js :
 // 0 paint, 1 chrome, 2 glass, 3 rubber, 4 black, 5 lens_red, 6 lens_clear, 7 lens_amber, 8 reflector, 9 leather,
-// 10 interior_dark, 11 wheel_metal, 12 brake, 13 under, 14 wood, 15 dial
+// 10 interior_dark, 11 wheel_metal, 12 brake, 13 under, 14 wood, 15 dial, 16 sign, 17 plate
 
 export const CARMESH_VS = HEAD + `
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
 layout(location = 2) in vec2 aMg;      // matière + 32 × groupe ; occlusion ambiante cuite
+layout(location = 3) in vec2 aUv;      // coordonnées de décalcomanie (logo / plaque / caisson)
 uniform mat4 uViewProj;
 uniform vec3 uCarPos;
 uniform mat3 uCarRot;
@@ -35,6 +36,7 @@ out vec3 vLocal;
 out vec3 vNrm;
 out vec3 vWorld;
 out vec2 vMg;
+out vec2 vUv;
 void main(){
   vec3 p = aPos, n = aNrm;
   float grp = floor(aMg.x / 32.0 + 0.01);
@@ -115,6 +117,7 @@ void main(){
   vLocal = p;
   vNrm = n;
   vMg = aMg;
+  vUv = aUv;
   vWorld = uCarPos + uCarRot * p;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
   // pare-chocs arraché : ses triangles sortent de l'image
@@ -127,6 +130,7 @@ in vec3 vLocal;
 in vec3 vNrm;
 in vec3 vWorld;
 in vec2 vMg;
+in vec2 vUv;
 uniform mat3 uCarRot;
 uniform vec4 uCarRoad;    // s, d, cap de la route, angle des roues
 uniform vec4 uCarState;   // frein, braquage, vitesse, 1 = voiture du joueur
@@ -134,6 +138,8 @@ uniform vec3 uPaint;
 uniform vec3 uPaint2;
 uniform highp samplerCube uEnv;
 uniform float uEnvOn;
+uniform sampler2D uDecal;
+uniform float uDecalOn;
 uniform float uPass;      // 0 : pièces opaques ; 1 : vitres et verres, en transparence
 uniform vec4 uRoue;
 uniform float uDmgOn;
@@ -211,11 +217,16 @@ void main(){
   float alpha = 0.0;
 
   if (m < 0.5) {
-    // peinture vernie : deux bandes crème, paillettes, poussière en bas de caisse
+    // peinture vernie : deux bandes crème (ancien coupé) ou peinture unie + décalcomanies "君安驾校"
     float up = smoothstep(0.28, 0.55, n.y);
-    float st = smoothstep(0.070, 0.082, ax) * (1.0 - smoothstep(0.298, 0.310, ax)) * up;
-    float pin = max(1.0 - smoothstep(0.003, 0.007, abs(ax - 0.048)), 1.0 - smoothstep(0.003, 0.007, abs(ax - 0.332))) * up;
+    float st = uDecalOn < 0.5 ? smoothstep(0.070, 0.082, ax) * (1.0 - smoothstep(0.298, 0.310, ax)) * up : 0.0;
+    float pin = uDecalOn < 0.5 ? max(1.0 - smoothstep(0.003, 0.007, abs(ax - 0.048)), 1.0 - smoothstep(0.003, 0.007, abs(ax - 0.332))) * up : 0.0;
     vec3 alb = mix(uPaint, uPaint2, max(st, pin * 0.9));
+    if (uDecalOn > 0.5) {
+      vec4 dec = texture(uDecal, vUv);
+      vec3 decLin = pow(max(dec.rgb, vec3(0.0)), vec3(2.2)) * 0.65;
+      alb = mix(alb, decLin, dec.a);
+    }
     float dust = smoothstep(0.62, 0.24, p.y) * (0.45 + 0.55 * vnoise(vec2(p.z * 5.0, p.y * 9.0))) * 0.40;
     alb = mix(alb, vec3(0.19, 0.16, 0.125), dust * 0.55);
     float F = 0.055 + 0.945 * pow(1.0 - ndv, 5.0);
@@ -226,7 +237,8 @@ void main(){
     float fk = hash21(fc.xz + fc.y * 17.0);
     vec3 fn = normalize(nW + (hash32(fc.xz + fc.y * 5.0) - 0.5) * 0.55);
     float flake = step(0.955, fk) * pow(max(dot(fn, normalize(V + uSunDir)), 0.0), 26.0);
-    col += SUN_E * flake * 0.9 * vis * (1.0 - st) * (1.0 - smoothstep(0.0025, 0.0060, fwidth(p.x) + fwidth(p.z)));
+    float flakeScale = uDecalOn > 0.5 ? 0.18 : 0.9;
+    col += SUN_E * flake * flakeScale * vis * (1.0 - st) * (1.0 - smoothstep(0.0025, 0.0060, fwidth(p.x) + fwidth(p.z)));
     // TÔLE abîmée (les plaques sombres en mosaïque faisaient un camouflage en pixels) : le vernis se ternit par larges plages douces,
     // de fines rayures allongées mettent l'apprêt à nu, quelques éclats de métal au plus fort du choc
     float dg = smoothstep(0.08, 0.60, vDmg);
@@ -272,7 +284,7 @@ void main(){
   } else if (m < 5.5) {
     // verre rouge des feux arrière : s'allume au freinage
     col = vec3(0.19, 0.010, 0.010) * (ambient(nW) + SUN_E * (0.25 + ndl * vis));
-    float feu = step(p.z, -2.10) * step(ax, 0.75);
+    float feu = step(p.z, -2.05) * step(ax, 0.90);
     col += vec3(1.0, 0.045, 0.02) * (0.015 + 5.5 * uCarState.x) * feu;
     col += doux(envAt(R, 0.0), 0.3) * (0.02 + 0.30 * pow(1.0 - ndv, 4.0)) + SUN_E * sunSpec * vis * 0.6;
     if (feu > 0.5 && uDmgOn > 0.5 && mod(floor(uCrashC.z / (p.x < 0.0 ? 1.0 : 2.0)), 2.0) > 0.5)
@@ -307,8 +319,20 @@ void main(){
     // bois verni
     float F = 0.05 + 0.95 * pow(1.0 - ndv, 5.0);
     col = vec3(0.20, 0.075, 0.026) * (sun + amb) + envAt(R, 1.0) * F * 0.5 * aoR;
-  } else {
+  } else if (m < 15.5) {
     col = vec3(0.62, 0.60, 0.52) * (sun + amb) * 0.7;
+  } else if (m < 16.5) {
+    // caisson lumineux de toit "君安驾校 教练车"
+    vec3 sRgb = uDecalOn > 0.5 ? texture(uDecal, vUv).rgb : vec3(0.95, 0.92, 0.84);
+    vec3 sLin = pow(max(sRgb, vec3(0.0)), vec3(2.2)) * 0.72;
+    float F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    col = sLin * (sun + amb) * 0.85 + sLin * 0.42 + doux(envAt(R, 1.5), 0.35) * F * 0.55 + SUN_E * sunSpec * vis * 0.35;
+  } else {
+    // plaque d'immatriculation jaune "粤A·8895学"
+    vec3 pRgb = uDecalOn > 0.5 ? texture(uDecal, vUv).rgb : vec3(0.88, 0.68, 0.12);
+    vec3 pLin = pow(max(pRgb, vec3(0.0)), vec3(2.2)) * 0.70;
+    float F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    col = pLin * (sun + amb) * 0.92 + doux(envAt(R, 2.5), 0.35) * F * 0.35 + SUN_E * sunSpec * vis * 0.25;
   }
   // roue qui tourne vite : les branches se fondent
   if (uRoue.w > 0.5 && m > 0.5 && (m < 1.5 || m > 10.5) && m < 12.5) {

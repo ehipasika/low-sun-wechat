@@ -29,7 +29,7 @@ vec3 oceanShade(vec3 P, vec3 I, float shallow, float foam){
   R.y = abs(R.y) + 0.02;
   R = normalize(R);
   vec3 refl = skyBase(R);
-  vec3 body = mix(vec3(0.20, 0.33, 0.30), vec3(0.035, 0.105, 0.125), sat(shallow));
+  vec3 body = mix(vec3(0.13, 0.17, 0.13), vec3(0.045, 0.082, 0.075), sat(shallow));
   vec3 col = mix(body, refl, F);
   float caz = max(dot(normalize(R.xz), normalize(uSunDir.xz)), 0.0);
   float sparkle = ntex(wp * 6.0 + vec2(t * 1.3, -t * 0.9)).a;
@@ -147,6 +147,12 @@ void main(){
   float speck = step(0.90, ntex(vec2(d, s / stretch) * 41.0).b);
   col += SUN_E * (pow(nh, 90.0) * 1.3 + pow(nh, 22.0) * 0.26) * gloss * vis * (0.25 + 0.75 * pow(1.0 - ndv, 2.0)) * (1.0 + 0.7 * speck);
 
+  // 骑楼港风霓虹在北侧沥青路面的微弱反光
+  float neonRoad = smoothstep(-2.0, -7.2, d) * gloss * (0.55 + 0.45 * sin(s * 0.14));
+  vec3 nA = dot(uNeonA, uNeonA) > 0.001 ? uNeonA : vec3(0.55, 0.08, 0.08);
+  vec3 nB = dot(uNeonB, uNeonB) > 0.001 ? uNeonB : vec3(0.55, 0.36, 0.06);
+  col += mix(nA, nB, step(0.5, fract(s * 0.041))) * neonRoad * 0.085;
+
   // feux stop sur l'asphalte
   vec2 hp = vec2(d - uHero.y, s - (uHero.x - 3.6));
   col += vec3(0.9, 0.04, 0.02) * uHero.w * exp(-dot(hp * vec2(0.55, 0.42), hp * vec2(0.55, 0.42))) * 0.05;
@@ -172,57 +178,58 @@ void main(){
   float cosEl = length(uSunDir.xz);
   float fwd = max(fwidth(d), 1e-4), fws = max(fwidth(s), 1e-4);
   vec3 col;
-  if (d < 19.25) {
+  if (d < 19.62) {
     vec3 alb;
     float y = max(vPos.y, 0.0);
     if (d < 7.97) {
       alb = vec3(0.30, 0.285, 0.27) * (0.8 + 0.4 * vnoise(vec2(s * 2.0, d * 9.0 + vPos.y * 30.0)));
       alb *= mix(0.55, 1.0, smoothstep(0.02, 0.12, vPos.y));
     } else {
-      vec2 uv = vec2(d - 7.95, s) / 2.8;
+      // 广州沿江长堤花岗岩麻石条石铺装
+      float rowIdx = floor((d - 7.95) / 1.2);
+      vec2 uv = vec2((d - 7.95) / 1.2, (s + mod(rowIdx, 2.0) * 1.2) / 2.4);
       vec2 cell = floor(uv), f = fract(uv);
       float tone = texture(uNoise, (cell + 0.5) / 256.0).g;
-      float jx = smoothstep(0.0, 0.006 + fwd / 2.8, min(f.x, 1.0 - f.x));
-      float jy = smoothstep(0.0, 0.006 + fws / 2.8, min(f.y, 1.0 - f.y));
+      float jx = smoothstep(0.0, 0.008 + fwd / 1.2, min(f.x, 1.0 - f.x));
+      float jy = smoothstep(0.0, 0.008 + fws / 2.4, min(f.y, 1.0 - f.y));
       float joint = (1.0 - min(jx, jy)) * (1.0 - sat(max(fwd, fws) / 0.9));
-      alb = vec3(0.50, 0.405, 0.355) * (0.93 + 0.12 * tone) * (0.88 + 0.24 * fbm2(vec2(d * 0.6, s * 0.25)));
-      alb *= 1.0 - 0.22 * joint;
+      alb = vec3(0.42, 0.405, 0.385) * (0.91 + 0.16 * tone) * (0.88 + 0.22 * fbm2(vec2(d * 0.6, s * 0.25)));
+      alb *= 1.0 - 0.24 * joint;
       float far = sat(max(fwd, fws) * 1.6);
-      float bord = max(1.0 - smoothstep(8.56 - fwd, 8.56 + fwd, d), smoothstep(18.16 - fwd, 18.16 + fwd, d));
-      alb = mix(alb, vec3(0.37, 0.235, 0.185) * (0.9 + 0.2 * tone), bord * 0.85);
-      float mb = smoothstep(11.5 - fwd, 11.5 + fwd, d) * (1.0 - smoothstep(14.5 - fwd, 14.5 + fwd, d));
-      float wave = sin(s * 1.05 + sin(d * 1.9) * 1.7);
-      float wm = smoothstep(-0.12 - fws * 2.0, 0.12 + fws * 2.0, wave);
-      alb = mix(alb, mix(vec3(0.60, 0.55, 0.49), vec3(0.33, 0.215, 0.175), wm) * (0.9 + 0.2 * tone), mb * 0.55 * (1.0 - far));
-      alb *= 1.0 - 0.16 * smoothstep(0.62, 0.80, vnoise(vec2(d, s) * 0.9)) - 0.25 * step(0.992, ntex(vec2(d, s) * 9.0).a) * (1.0 - far);
-      // bord mer de la promenade
-      alb = mix(alb, vec3(0.34, 0.31, 0.28), smoothstep(18.75, 18.85, d));
-      // jardinières des deux rangées de palmiers
-      float kA = floor(s / 13.0 + 0.5);
-      float sA = kA * 13.0 + (palmInfo(kA, 0.0).r - 0.5) * 4.0;
-      vec2 qa = abs(vec2(d - 9.4, s - sA)) - vec2(0.80, 0.80);
+      float bord = max(1.0 - smoothstep(8.56 - fwd, 8.56 + fwd, d), smoothstep(18.30 - fwd, 18.30 + fwd, d));
+      alb = mix(alb, vec3(0.33, 0.315, 0.295) * (0.9 + 0.2 * tone), bord * 0.85);
+      alb *= 1.0 - 0.14 * smoothstep(0.62, 0.80, vnoise(vec2(d, s) * 0.9)) - 0.20 * step(0.992, ntex(vec2(d, s) * 9.0).a) * (1.0 - far);
+      // 长堤临江花岗岩压顶石条
+      alb = mix(alb, vec3(0.48, 0.46, 0.43), smoothstep(18.95, 19.05, d));
+      // 两排大王椰树的麻石树池
+      vec4 pa = uPalmA.x > 0.1 ? uPalmA : vec4(9.4, 13.0, 4.0, 9.5);
+      vec4 pb = uPalmB.x > 0.1 ? uPalmB : vec4(17.2, 21.0, 6.0, 12.0);
+      float jct = uJct > 1.0 ? uJct : 960.0;
+      float halfJ = jct * 0.5;
+      float kA = floor(s / pa.y + 0.5);
+      float sA = kA * pa.y + (palmInfo(kA, 0.0).r - 0.5) * pa.z;
+      vec2 qa = abs(vec2(d - pa.x, s - sA)) - vec2(0.80, 0.80);
       float da = max(qa.x, qa.y);
-      float kB = floor(s / 21.0 + 0.5);
-      float sB = kB * 21.0 + (palmInfo(kB, 1.0).r - 0.5) * 6.0;
-      vec2 qb = abs(vec2(d - 17.2, s - sB)) - vec2(1.25, 2.6);
+      float kB = floor(s / pb.y + 0.5);
+      float sB = kB * pb.y + (palmInfo(kB, 1.0).r - 0.5) * pb.z;
+      vec2 qb = abs(vec2(d - pb.x, s - sB)) - vec2(1.25, 2.6);
       float db = max(qb.x, qb.y);
-      // CARREFOUR : pas de jardinière là où le palmier a été retiré
-      if (sA > 480.0 && abs(mod(sA + 480.0, 960.0) - 480.0) < 12.0) da = 9.0;
-      if (sB > 480.0 && abs(mod(sB + 480.0, 960.0) - 480.0) < 12.0) db = 9.0;
-      // >>> CASSE palmier abattu : sa jardinière part avec lui
+      if (sA > halfJ && abs(mod(sA + halfJ, jct) - halfJ) < 12.0) da = 9.0;
+      if (sB > halfJ && abs(mod(sB + halfJ, jct) - halfJ) < 12.0) db = 9.0;
       if (palmInfo(kA, 0.0).a == 0.0) da = 9.0;
       if (palmInfo(kB, 1.0).a == 0.0) db = 9.0;
-      // <<< CASSE
       float dp = min(da, db);
       float fwp = max(fwd, fws);
-      vec3 grass = vec3(0.075, 0.10, 0.030) * (0.6 + 0.9 * vnoise(vec2(d, s) * 6.0));
-      alb = mix(alb, vec3(0.36, 0.33, 0.30), 1.0 - smoothstep(0.12, 0.12 + fwp, dp));
+      vec3 grass = vec3(0.065, 0.095, 0.032) * (0.6 + 0.9 * vnoise(vec2(d, s) * 6.0));
+      alb = mix(alb, vec3(0.42, 0.40, 0.37), 1.0 - smoothstep(0.14, 0.14 + fwp, dp));
       alb = mix(alb, grass, 1.0 - smoothstep(0.0, fwp, dp));
     }
-    // >>> CARREFOUR la rue traverse la promenade jusqu'à la jetée : asphalte, ligne médiane, passage piéton
+    // >>> CARREFOUR 十字路口过街沥青与斑马线（衔接海珠桥）
     {
-      float cj = mod(s + 480.0, 960.0) - 480.0;
-      float voie = (1.0 - smoothstep(5.15, 5.45, abs(cj))) * step(480.0, s);
+      float jct = uJct > 1.0 ? uJct : 960.0;
+      float halfJ = jct * 0.5;
+      float cj = mod(s + halfJ, jct) - halfJ;
+      float voie = (1.0 - smoothstep(5.15, 5.45, abs(cj))) * step(halfJ, s);
       if (voie > 0.0) {
         vec3 asph = vec3(0.052, 0.049, 0.046) * (0.80 + 0.40 * vnoise(vec2(s * 1.7, d * 1.7))) * (0.86 + 0.28 * ntex(vec2(s, d) * 2.5).r);
         float med = (1.0 - smoothstep(0.05, 0.05 + fws, abs(cj))) * step(0.5, fract(d / 6.0)) * step(9.0, d);
@@ -233,46 +240,25 @@ void main(){
     }
     // <<< CARREFOUR
     float vis = 1.0 - palmShadow(vec2(s, d), y, sunL, tEl);
-    float visH = 1.0 - heroShadow(vec2(s, d), vPos.y, sunL, tEl);    // CASSE : ombre de la voiture du joueur sur la promenade
+    float visH = 1.0 - heroShadow(vec2(s, d), vPos.y, sunL, tEl);
     float ndl = max(dot(Ng, uSunDir), 0.0);
     col = alb * (SUN_E * ndl * vis * visH + ambient(Ng) * (0.55 + 0.45 * visH));
     vec3 Hh = normalize(V + uSunDir);
-    col += SUN_E * pow(max(dot(Ng, Hh), 0.0), 60.0) * 0.10 * vis * step(7.97, d);
+    col += SUN_E * pow(max(dot(Ng, Hh), 0.0), 60.0) * 0.12 * vis * step(7.97, d);
+  } else if (vPos.y > -1.82) {
+    // 珠江垂直花岗岩条石防洪堤立面（近水处浸湿变深）
+    float wetW = 1.0 - smoothstep(-1.75, -0.95, vPos.y);
+    float blk = vnoise(vec2(floor(s / 1.5), floor(vPos.y / 0.45)) * 7.3);
+    vec3 wall = vec3(0.28, 0.27, 0.25) * (0.86 + 0.28 * blk) * (0.88 + 0.24 * fbm2(vec2(s * 0.8, vPos.y * 2.2)));
+    wall *= mix(1.0, 0.42, wetW);
+    float ndl = max(dot(Ng, uSunDir), 0.0);
+    col = wall * (SUN_E * ndl + ambient(Ng) * 0.75);
   } else {
-    // plage puis eau
-    float shore = 73.0 + 2.6 * sin(s * 0.021) + 1.6 * sin(s * 0.057 + 1.3);
-    float wl = shore + 1.6 * sin(uTime * 0.6 + s * 0.035) + 0.6 * sin(uTime * 1.1 + s * 0.11);
-    vec2 su = vec2(d, s);
-    float b1 = fbm(su * 0.9), b3 = vnoise(su * 17.0);
-    vec3 sand = vec3(0.50, 0.425, 0.355) * (0.86 + 0.20 * b1) * (0.93 + 0.12 * b3);
-    float e = 0.14;
-    float hx = fbm2((su + vec2(e, 0.0)) * 1.4) - fbm2((su - vec2(e, 0.0)) * 1.4);
-    float hz = fbm2((su + vec2(0.0, e)) * 1.4) - fbm2((su - vec2(0.0, e)) * 1.4);
-    float amp = 1.7 / (1.0 + dist * 0.03);
-    vec3 N = normalize(vec3(-hx * amp, 1.0, -hz * amp));
-    vec3 sl = vec3(sunL.x * cosEl, uSunDir.y, sunL.y * cosEl);
-    float ndl = max(dot(N, sl), 0.0);
-    float wet = smoothstep(shore - 7.5, shore - 1.0, d);
-    sand = mix(sand, sand * 0.45, wet);
-    float visH = 1.0 - heroShadow(vec2(s, d), vPos.y, sunL, tEl);    // CASSE : ombre de la voiture du joueur sur le sable
-    col = sand * (SUN_E * ndl * 1.1 * visH + ambient(vec3(0.0, 1.0, 0.0)) * (0.6 + 0.4 * visH));
-    // sable mouillé : miroir du ciel
-    float ndv = max(V.y, 0.0);
-    vec3 R = reflect(I, vec3(0.0, 1.0, 0.0));
-    R.y = abs(R.y);
-    col = mix(col, skyBase(R), wet * (0.06 + 0.6 * pow(1.0 - ndv, 4.0)));
-    // eau
-    float wd = d - wl;
-    if (wd > -0.6) {
-      float n = vnoise(vec2(s * 0.35, d * 0.9 - uTime * 0.25));
-      float foam = (1.0 - smoothstep(0.0, 1.3, abs(wd - 0.35))) * (0.45 + 0.55 * n);
-      float br = sin(wd * 0.42 - uTime * 0.85 + n * 2.4);
-      foam = max(foam, smoothstep(0.93, 0.99, br) * (1.0 - smoothstep(3.0, 34.0, wd)) * 0.8 * step(2.0, wd));
-      foam *= 1.0 - sat(fwd * 0.5) * 0.5;
-      vec3 w = oceanShade(vPos, I, sat(wd * 0.045), sat(foam));
-      w = mix(col, w, sat(0.35 + wd * 0.12));
-      col = mix(col, w, smoothstep(-0.6, 0.35, wd));
-    }
+    // 珠江江面与拍岸微澜
+    float wd = max(0.0, d - 19.68);
+    float n = vnoise(vec2(s * 0.4, d * 1.1 - uTime * 0.35));
+    float foam = (1.0 - smoothstep(0.0, 0.75, wd)) * (0.30 + 0.45 * n) * (1.0 - sat(fwd * 0.5) * 0.5);
+    col = oceanShade(vPos, I, sat(wd * 0.035), sat(foam));
   }
   o = enc(applyHaze(col, I, dist), 1.0);
 }
@@ -300,17 +286,17 @@ void main(){
   if (a < 7.97) {
     alb = vec3(0.30, 0.285, 0.27) * (0.8 + 0.4 * vnoise(vec2(s * 2.0, d * 9.0 + vPos.y * 30.0)));
     alb *= mix(0.55, 1.0, smoothstep(0.02, 0.12, vPos.y));
-  } else if (a < 12.6) {
-    vec2 uv = vec2(a - 7.95, s) / 1.55;
+  } else if (a < 14.3) {
+    // 骑楼廊下水磨石 / 阶砖人行道
+    vec2 uv = vec2(a - 7.95, s) / 0.85;
     vec2 cell = floor(uv), f = fract(uv);
     float tone = texture(uNoise, (cell + 0.5) / 256.0).b;
-    float jx = smoothstep(0.0, 0.014 + fwd / 1.55, min(f.x, 1.0 - f.x));
-    float jy = smoothstep(0.0, 0.014 + fws / 1.55, min(f.y, 1.0 - f.y));
+    float jx = smoothstep(0.0, 0.018 + fwd / 0.85, min(f.x, 1.0 - f.x));
+    float jy = smoothstep(0.0, 0.018 + fws / 0.85, min(f.y, 1.0 - f.y));
     float joint = (1.0 - min(jx, jy)) * (1.0 - sat(max(fwd, fws) / 0.9));
-    alb = vec3(0.44, 0.36, 0.33) * (0.86 + 0.22 * tone) * (0.84 + 0.32 * fbm2(vec2(d * 0.6, s * 0.25)));
-    alb *= 1.0 - 0.38 * joint;
-  } else if (a < 14.3) {
-    alb = vec3(0.07, 0.095, 0.03) * (0.6 + 0.9 * vnoise(vec2(d, s) * 5.0));
+    alb = vec3(0.36, 0.345, 0.325) * (0.86 + 0.22 * tone) * (0.84 + 0.30 * fbm2(vec2(d * 0.6, s * 0.25)));
+    alb *= 1.0 - 0.36 * joint;
+    alb *= mix(1.0, 0.72, smoothstep(8.9, 10.2, a));
   } else {
     float lot = vnoise(vec2(s * 0.035, d * 0.035));
     alb = mix(vec3(0.085, 0.082, 0.08), vec3(0.20, 0.185, 0.17), smoothstep(0.35, 0.65, lot));

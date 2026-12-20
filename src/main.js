@@ -7,9 +7,17 @@ import { FS_VS, DOWN_FS, UP_FS, COMPOSITE_FS, FINAL_FS } from './sh_post.js';
 import { World, CAR_PAINTS, mulberry32, JCT } from './world.js';
 import { boxMesh, cubeMesh, palmMesh } from './meshes.js';
 import { Sound } from './audio.js';
+import { CoachDirector } from './coach.js';
 // >>> MAILLAGE
 import { CarMesh } from './carmesh.js';
+import { buildJetta95, createDecalAtlas } from './jetta95.js';
+import { buildSantana } from './santana.js';
+import { buildVehicleProceduralMesh } from './car_mods.js';
 // <<< MAILLAGE
+// >>> GARAGE & HP（ADR-0003 顶层 SessionRunner 单向注入）
+import { GarageManager } from './core/garage.js';
+import { PlayerHpController } from './core/player_hp.js';
+// <<< GARAGE & HP
 // >>> POINTS
 import { Score } from './score.js';
 // <<< POINTS
@@ -22,8 +30,15 @@ import { Crash } from './crash.js';
 // >>> CASSE rouler partout, tout casser
 import { Casse } from './casse.js';
 // <<< CASSE
+// >>> MENU 首页主菜单与 3D 车祸实时背景导演
+import { MenuController } from './menu.js';
+// <<< MENU
+// >>> SETTLEMENT 局末定损结算界面与慢镜头录像
+import { SettlementController } from './settlement.js';
+// <<< SETTLEMENT
 
-const Q = new URLSearchParams(location.search);
+const T0 = performance.now();
+const Q = new URLSearchParams(window.__wxSearch || location.search);
 const num = (k, d) => (Q.has(k) && !Number.isNaN(parseFloat(Q.get(k))) ? parseFloat(Q.get(k)) : d);
 const CAP = Q.has('cap');
 const canvas = document.getElementById('c');
@@ -31,8 +46,10 @@ const hint = document.getElementById('hint');
 const errBox = document.getElementById('err');
 const fail = (msg) => { errBox.textContent = msg; errBox.style.display = 'block'; console.error(msg); };
 
-const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: CAP });
-if (!gl) { fail('WebGL2 indisponible sur cet appareil.'); throw new Error('no webgl2'); }
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: CAP })
+  || canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: CAP })
+  || canvas.getContext('webgl2');
+if (!gl) { fail('当前设备不支持 WebGL2。'); throw new Error('no webgl2'); }
 
 let LDR = Q.has('ldr') || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
 const hdrFmt = () => (LDR
@@ -53,18 +70,11 @@ const crash = new Crash({ gl, world, sound, Q });
 // >>> POINTS
 const score = new Score({ crash, hud: Q.get('hud') !== '0' });
 // <<< POINTS
-// >>> SONS le son connaît la circulation (souffle des voitures croisées) ; l'IA de bord commente, avec sous-titres
+// >>> SONS le son connaît la circulation (souffle des voitures croisées) ; le coach cantonais commente avec sous-titres
 sound.world = world;
 sound.voixOn = Q.get('voix') !== '0';
 let remisesVues = 0;
 const subBox = document.getElementById('sub');
-let subTimer = 0;
-sound.onSub = (texte, duree) => {
-  if (!subBox || Q.get('hud') === '0') return;
-  subBox.innerHTML = '<b>Murphy</b>'; subBox.appendChild(document.createTextNode(texte));
-  subBox.classList.add('on'); clearTimeout(subTimer); subTimer = setTimeout(() => subBox.classList.remove('on'), duree * 1000);
-};
-score.onEvent = (e) => { if (e) sound.say(e, e !== 'choc_leger'); };
 // >>> POINTS fin de partie : on repart de zéro ailleurs sur la carte (le fondu au noir cache le saut) ; classement avec L ou en touchant le score
 score.onFin = () => {
   const k = 1 + Math.floor(Math.random() * 14), ou = [-640, -330, 130, 470][Math.floor(Math.random() * 4)];
@@ -103,6 +113,127 @@ if (radioBtn) {
 // >>> CASSE
 const casse = new Casse({ gl, world, crash, score, sound, palmTex });
 // <<< CASSE
+// >>> GARAGE & HP 顶层车库管理与玩家血条状态机（单向冻结配置注入）
+const garage = new GarageManager();
+let activeVehicleCfg = garage.getRuntimeConfig();
+const playerHp = new PlayerHpController({ config: activeVehicleCfg });
+world.applyVehicleConfig(activeVehicleCfg);
+crash.applyVehicleConfig(activeVehicleCfg, playerHp);
+casse.applyVehicleConfig(activeVehicleCfg, playerHp);
+score.applyVehicleConfig(activeVehicleCfg);
+// <<< GARAGE & HP
+const startWithMenu = !(CAP || Q.has('bot') || Q.has('crashbot') || Q.get('menu') === '0');
+let menu = null;
+let settlement = null;
+let savedSoundMuted = false;
+
+// >>> COACH 粤语毒舌教练语音与字幕导演
+const coach = new CoachDirector({ sound, world, crash, casse, score });
+sound.coach = coach;
+crash.isVoiceHolding = () => !menu?.isOpen && !settlement?.isOpen && coach.isReplayVoiceHolding();
+
+// 首页菜单及结算界面期间隔离得分与教练台词；首页菜单期间向其输送撞击烈度用于动态模糊冲击波
+{
+  const origSetMode = crash.setMode.bind(crash);
+  crash.setMode = (on) => {
+    origSetMode(on);
+    if (menu && !menu.isOpen) menu.syncModeFromGame(on);
+  };
+  const origImpact = crash.onImpact;
+  crash.onImpact = (A, B, sev, proche) => {
+    if (menu && menu.isOpen) { menu.onShowcaseImpact(A, B, sev); return; }
+    if (settlement && settlement.isOpen) return;
+    if (origImpact) origImpact(A, B, sev, proche);
+  };
+  const origDetail = crash.onCrashDetail;
+  crash.onCrashDetail = (kind, data) => {
+    if ((menu && menu.isOpen) || (settlement && settlement.isOpen)) return;
+    if (origDetail) origDetail(kind, data);
+  };
+  const origCasseDetail = casse.onDetail;
+  casse.onDetail = (kind, data) => {
+    if ((menu && menu.isOpen) || (settlement && settlement.isOpen)) return;
+    if (origCasseDetail) origCasseDetail(kind, data);
+  };
+  const origScoreCasse = score.casse.bind(score);
+  score.casse = (pts, label) => {
+    if ((menu && menu.isOpen) || (settlement && settlement.isOpen)) return 0;
+    return origScoreCasse(pts, label);
+  };
+}
+coach.onSub = (payload) => {
+  if (settlement && payload && payload.text && !menu?.isOpen && !settlement.isOpen) {
+    settlement.setCoachQuote(payload);
+  }
+  if (!subBox || Q.get('hud') === '0') return;
+  if (!payload || !payload.text) {
+    subBox.classList.remove('on', 'tone-calm', 'tone-humor', 'tone-toxic', 'tone-rage', 'tone-replay-a', 'tone-replay-s');
+    return;
+  }
+  subBox.classList.remove('tone-calm', 'tone-humor', 'tone-toxic', 'tone-rage', 'tone-replay-a', 'tone-replay-s');
+  if (payload.tone) subBox.classList.add('tone-' + payload.tone);
+  subBox.innerHTML = '<b></b><span></span>';
+  subBox.firstChild.textContent = payload.badge || '老广教练';
+  subBox.lastChild.textContent = payload.text;
+  subBox.classList.add('on');
+};
+// 实况语音记录面板：右上角按钮 / 快捷键 T / ?rec=1 打开，用于统计语音触发次数、去重率与慢镜中断情况
+const recBtn = document.getElementById('recbtn'), recPanel = document.getElementById('recpanel');
+let recOpen = Q.get('rec') === '1';
+const escHtml = (s) => String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+function renderRecPanel() {
+  if (!recPanel) return;
+  recPanel.classList.toggle('on', recOpen);
+  if (recBtn) recBtn.classList.toggle('on', recOpen);
+  if (!recOpen) return;
+  const r = coach.getReport();
+  const inSlow = crash.ts < 0.85 || crash.playerDyn;
+  const scenesHtml = Object.values(r.byScene)
+    .sort((a, b) => (a.category === b.category ? b.plays - a.plays : (a.category === 'driving' ? -1 : 1)))
+    .map(s => `<div class="${s.plays === 0 ? 'z' : ''}">${escHtml(s.category === 'replay' ? '[慢镜]' : '[驾驶]')} ${escHtml(s.scene)}</div><div class="c">${s.plays}次 (${s.unique}/${s.totalInManifest})</div>`)
+    .join('');
+  const logsHtml = r.recent.slice(0, 10).map(e => {
+    const cls = e.cutByNewRound || e.interrupted ? 'cut' : (e.category === 'replay' ? 'rpy' : '');
+    const st = e.cutByNewRound ? '重开切断' : e.interrupted ? '被打断' : e.completed ? '播完' : '播放中';
+    return `<div class="ri ${cls}"><div class="top"><b>#${e.seq} ${escHtml(e.id)} · R${e.round} · ${escHtml(e.emotion)}</b><span>${escHtml(e.trigger)} · ${st} (${e.duration}s)</span></div><div class="sub">${escHtml(e.sub)}</div></div>`;
+  }).join('') || '<div class="z">点击画布启动音频并开始驾驶，实况触发将实时记录在此…</div>';
+  recPanel.innerHTML = `<div class="rh"><b>语音实况记录 · R${r.rounds}</b><div class="rb"><button type="button" data-rec="export">导出 JSON</button><button type="button" data-rec="clear">清空</button><button type="button" data-rec="close">收起</button></div></div>`
+    + `<div class="rk">`
+    + `<div><span>总触发：</span><b>${r.totalPlayed}</b> (重复 ${r.repeatCount})</div>`
+    + `<div><span>独立条数：</span><b>${r.uniqueIds}/200</b></div>`
+    + `<div><span>驾驶去重：</span><b>${r.uniqueDriving}/100</b> (${r.byCategory.driving}次)</div>`
+    + `<div><span>慢镜去重：</span><b>${r.uniqueReplay}/100</b> (${r.byCategory.replay}次)</div>`
+    + `<div><span>慢镜中断：</span><b class="${r.interruptedReplays > 0 ? 'warn' : 'ok'}">${r.interruptedReplays}</b> (播完 ${r.completedReplays})</div>`
+    + `<div><span>教练血压：</span><b>${r.bp}</b> · 慢镜:${inSlow ? '开' : '关'}</div>`
+    + `</div>`
+    + `<div class="rt">14 场景触发覆盖（次数 / 去重）</div><div class="rs">${scenesHtml}</div>`
+    + `<div class="rt">最近触发流水</div><div class="rl">${logsHtml}</div>`;
+}
+if (recPanel) {
+  recPanel.addEventListener('pointerdown', (e) => e.stopPropagation());
+  recPanel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest('button[data-rec]');
+    if (!btn) return;
+    const act = btn.getAttribute('data-rec');
+    if (act === 'close') { recOpen = false; renderRecPanel(); }
+    else if (act === 'clear') { coach.clearLog(); renderRecPanel(); }
+    else if (act === 'export') {
+      const blob = new Blob([JSON.stringify(coach.getReport(), null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `lowsun-voice-log-${Date.now()}.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  });
+}
+if (recBtn) {
+  recBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); recOpen = !recOpen; renderRecPanel(); });
+}
+coach.onLogUpdate = () => renderRecPanel();
+setInterval(() => { if (recOpen) renderRecPanel(); }, 300);
+if (recOpen) renderRecPanel();
+// <<< COACH
 
 // --- programmes ---
 const P = {};
@@ -217,6 +348,7 @@ const emptyVao = gl.createVertexArray();
 
 // On redéclare chaque tampon au lieu de l'écraser : le GPU n'a pas à attendre l'image en cours.
 const put = (buf, arr, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, n === undefined ? arr : arr.subarray(0, Math.max(n, 8)), gl.DYNAMIC_DRAW); };
+const putSub = (buf, arr, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, arr.subarray(0, Math.max(n, 8))); };
 function uploadWorld(quoi = 'tout') {
   if (quoi === 'tout') {
     for (const k of ['road', 'right', 'left']) put(strips[k].vb, strips[k].arr);
@@ -241,6 +373,19 @@ function allocTargets() {
   const sc = fixedScale > 0 ? fixedScale : SCALES[scaleIdx];
   const w = Math.max(64, Math.round(canvas.width * sc / 2) * 2), h = Math.max(64, Math.round(canvas.height * sc / 2) * 2);
   T.scene = makeTarget(gl, w, h, hdrFmt(), 'tex');      // PROFONDEUR : la profondeur est lue par le flou de mise au point
+  if (!T.scene.ok && !LDR) {
+    freeTarget(gl, T.scene);
+    LDR = true;
+    T.scene = makeTarget(gl, w, h, hdrFmt(), 'tex');
+  }
+  if (!T.scene.ok) {
+    freeTarget(gl, T.scene);
+    T.scene = makeTarget(gl, w, h, hdrFmt(), true);
+  }
+  if (window.__wxDiag) {
+    window.__wxDiag.ldr = LDR;
+    window.__wxDiag.sceneOk = !!(T.scene && T.scene.ok);
+  }
   T.ldr = makeTarget(gl, w, h, ldrFmt);
   T.down = []; T.up = [];
   let bw = w, bh = h;
@@ -282,7 +427,7 @@ function askTilt() {
   } else addEventListener('deviceorientation', onOrient);
 }
 function gesture() {
-  sound.start();
+  try { sound.start(); } catch (e) { console.warn('[Sound] start err:', e); }
   askTilt();
   if (!userActive) { userActive = true; hintTimer = 3.5; }
 }
@@ -291,19 +436,73 @@ canvas.addEventListener('pointerdown', e => {
   pointers.set(e.pointerId, { x0: e.clientX, x: e.clientX });
   gesture(); e.preventDefault();
 });
-canvas.addEventListener('pointermove', e => { const p = pointers.get(e.pointerId); if (p) p.x = e.clientX; });
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  p.x = e.clientX;
+  // 竖屏防粘滞转向：滑动超出满舵阈值 1.15 倍时平滑拉动锚点 x0，反打方向立即响应
+  const maxDrag = Math.max(52, canvas.clientWidth * 0.13);
+  const dx = p.x - p.x0;
+  if (Math.abs(dx) > maxDrag * 1.15) {
+    p.x0 = p.x - Math.sign(dx) * maxDrag * 1.15;
+  }
+});
 const pUp = e => { pointers.delete(e.pointerId); };
 canvas.addEventListener('pointerup', e => { pUp(e); askTilt(); });
 canvas.addEventListener('pointercancel', pUp);
 canvas.addEventListener('touchend', () => askTilt(), { passive: true });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('keydown', e => {
+  if (menu && menu.isOpen) {
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') {
+      if (e.key === 'Escape') { e.preventDefault(); document.activeElement.blur(); }
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (e.key === 'Enter' && !e.repeat) {
+      const tag = document.activeElement && document.activeElement.tagName;
+      if (tag !== 'BUTTON') { e.preventDefault(); menu.launch(); }
+    } else if (e.key === 'Escape' && !e.repeat) {
+      e.preventDefault();
+      if (menu.activePanel) menu.setPanel(null);
+    }
+    e.stopImmediatePropagation();
+    return;
+  }
+  if (settlement && settlement.isOpen) {
+    const topEl = document.getElementById('top');
+    if (topEl && topEl.classList.contains('on')) {
+      if (e.key === 'Escape' && !e.repeat) { score.classement(false); e.stopImmediatePropagation(); }
+      return;
+    }
+    if (settlement.wechatModalKind) {
+      if (e.key === 'Escape' && !e.repeat) { e.preventDefault(); settlement.closeWechatModal(); }
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (e.key === 'Escape' && !e.repeat) { e.preventDefault(); if (settlement.onHome) settlement.onHome(); }
+    else if (e.key === 'Enter' && !e.repeat && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); if (settlement.onRetry) settlement.onRetry(); }
+    e.stopImmediatePropagation();
+    return;
+  }
+  if (e.key === 'Escape' && !e.repeat && startWithMenu && menu) {
+    const topEl = document.getElementById('top');
+    if (topEl && topEl.classList.contains('on')) { score.classement(false); e.stopImmediatePropagation(); return; }
+    e.preventDefault();
+    openHomeMenu();
+    e.stopImmediatePropagation();
+    return;
+  }
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
   keys.add(e.key.length === 1 ? e.key.toLowerCase() : e.key);
   if (e.key === 'm' || e.key === 'M') sound.setMuted(!sound.muted);
   if (e.key === 'r' || e.key === 'R') sound.radioSuivant();
+  if ((e.key === 't' || e.key === 'T') && !e.repeat && (!document.activeElement || document.activeElement.tagName !== 'INPUT')) {
+    recOpen = !recOpen;
+    renderRecPanel();
+  }
   gesture();
-});
+}, true);
 addEventListener('keyup', e => keys.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key));
 addEventListener('blur', () => { keys.clear(); pointers.clear(); });
 
@@ -345,17 +544,20 @@ function readInput(dt) {
 // --- caméra ---
 const proj = new Float32Array(16), view = new Float32Array(16), vp = new Float32Array(16);
 const cam = { heading: 0, d: world.p.d, pos: [0, 2.3, -7], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, 1], tanX: 1, tanY: 1, shake: 0 };
+const garageShowcase = { active: false, yaw: 0.68, targetYaw: 0.68, pauseSpin: 0 };
 const tA = {};
 const ORBIT = Q.has('orbit') ? num('orbit', 0) * Math.PI / 180 : null;
 function updateCamera(dt) {
   const p = world.p, a = world.road.at(p.s, tA);
   const ox = world.origin.x, oz = world.origin.z;
+  const aspect = canvas.width / canvas.height;
   cam.heading += ((a.th + p.yaw * 0.30) - cam.heading) * (1 - Math.exp(-dt * 3.5));
   /* >>> CASSE hors chaussée, la caméra tourne avec la voiture */ cam.heading += casse.capCamera() * (1 - Math.exp(-dt * 3.5)); /* <<< CASSE */
   cam.d += (p.d - cam.d) * (1 - Math.exp(-dt * 6.5));
-  const k = p.v / 72;
+  const vmaxRef = world.vmax || 44;
+  const k = Math.min(1.25, p.v / vmaxRef);
   cam.kick = (cam.kick || 0) + (Math.max(0, p.acc) / 17 - (cam.kick || 0)) * (1 - Math.exp(-dt * 3));
-  const back = num('camb', 6.35) + k * 1.1 + cam.kick * 0.55, height = num('camh', 2.32), pitch = num('camp', 0.136);
+  const back = num('camb', aspect < 1 ? 6.85 : 6.35) + k * 1.15 + cam.kick * 0.55, height = num('camh', aspect < 1 ? 2.48 : 2.32), pitch = num('camp', 0.136);
   const fx = Math.sin(cam.heading), fz = Math.cos(cam.heading);
   const bx = a.x + Math.cos(a.th) * cam.d - ox, bz = a.z - Math.sin(a.th) * cam.d - oz;
   let pos = [bx - fx * back, height, bz - fz * back];
@@ -371,23 +573,41 @@ function updateCamera(dt) {
   // >>> CRASH caméra de crash pendant le ralenti
   { const cc = crash.camera(pos, f); if (cc) { pos = cc.pos; f = cc.f; } }
   // <<< CRASH
+  // >>> GARAGE 车库下半屏抽屉展开态：360° 实时展车台机位（车体上移至上半屏，避免被抽屉遮挡）
+  if (garageShowcase.active && !crash.cam.on) {
+    if (garageShowcase.pauseSpin > 0) garageShowcase.pauseSpin = Math.max(0, garageShowcase.pauseSpin - dt);
+    else garageShowcase.targetYaw += dt * 0.38;
+    garageShowcase.yaw += (garageShowcase.targetYaw - garageShowcase.yaw) * (1 - Math.exp(-dt * 9));
+    const h = a.th + p.yaw + garageShowcase.yaw;
+    const R = aspect < 1 ? 5.65 : 5.0;
+    const H = 1.62;
+    const cx = a.x + Math.cos(a.th) * p.d - ox, cz = a.z - Math.sin(a.th) * p.d - oz;
+    pos = [cx - Math.sin(h) * R, H, cz - Math.cos(h) * R];
+    // 注视点下移至 y=0.08，使 3D 车辆稳稳停留在竖屏上半屏展台中央
+    f = v3.norm([cx - pos[0], (aspect < 1 ? 0.08 : 0.62) - H, cz - pos[2]]);
+  }
+  // <<< GARAGE
+  // >>> MENU 首页未进入慢镜碰撞时采用右偏展示机位
+  if (menu && menu.isOpen && !crash.cam.on && !garageShowcase.active) {
+    menu.applyShowcaseCamera(cam, world, time);
+    pos = cam.pos; f = cam.f;
+  }
+  // <<< MENU
   // léger tremblement avec la vitesse
-  const sh = 0.010 * k * k + cam.shake;
+  const sh = garageShowcase.active ? 0 : (0.010 * k * k + cam.shake);
   cam.shake *= Math.exp(-dt * 6);
   pos[0] += Math.sin(time * 37.1) * sh; pos[1] += Math.sin(time * 51.7 + 1.3) * sh * 0.8;
   let r = v3.norm([f[2], 0, -f[0]]);
   let u = v3.cross(f, r);
-  const roll = -p.steer * 0.010 * Math.min(1, k * 2);
+  const roll = garageShowcase.active ? 0 : (-p.steer * 0.010 * Math.min(1, k * 2));
   const cr = Math.cos(roll), sr = Math.sin(roll);
   const r2 = [r[0] * cr + u[0] * sr, r[1] * cr + u[1] * sr, r[2] * cr + u[2] * sr];
   u = [u[0] * cr - r[0] * sr, u[1] * cr - r[1] * sr, u[2] * cr - r[2] * sr];
   r = r2;
   cam.pos = pos; cam.f = f; cam.r = r; cam.u = u;
-  const aspect = canvas.width / canvas.height;
-  let tanY = Math.tan(32.5 * Math.PI / 180) / Math.max(aspect, 16 / 9) * (aspect >= 16 / 9 ? aspect / (16 / 9) : 1);
-  tanY = Math.tan(32.5 * Math.PI / 180) * 9 / 16;
-  if (aspect < 16 / 9) tanY = Math.min(Math.tan(37 * Math.PI / 180), Math.tan(32.5 * Math.PI / 180) / aspect);
-  tanY *= num('fov', 1) * (1 + 0.20 * k * k + 0.035 * (cam.kick || 0));
+  let tanY = Math.tan(32.5 * Math.PI / 180) * 9 / 16;
+  if (aspect < 16 / 9) tanY = Math.min(Math.tan(43 * Math.PI / 180), Math.tan(32.5 * Math.PI / 180) / aspect);
+  tanY *= num('fov', 1) * (garageShowcase.active ? 1 : (1 + 0.20 * k * k + 0.035 * (cam.kick || 0)));
   // >>> CRASH
   tanY *= crash.fovK;
   // <<< CRASH
@@ -401,12 +621,91 @@ function project(x, y, z) {
   return [cx / cw * 0.5 + 0.5, cy / cw * 0.5 + 0.5, cw];
 }
 
-// >>> MAILLAGE voiture du joueur en vrai maillage ; tant qu'il n'est pas chargé (ou avec ?mesh=0), la voiture tracée au rayon reste
+// >>> MAILLAGE voiture du joueur en vrai maillage ; 支持车库多车型切换、实时改装挂件合批与异步 GLB 竞态防护
 const heroMesh = new CarMesh(gl);
-if (Q.get('mesh') !== '0') heroMesh.load(Q.get('glb') || 'car/coupe.glb').then(() => { window.__mesh = heroMesh.tris; }).catch(e => console.warn(String(e)));
+let heroLoadSeq = 0;
+
+function spawnGarageUpgradeSparks() {
+  const p = world.p;
+  const a = world.road.at(p.s, tA);
+  const wx = a.x + Math.cos(a.th) * p.d;
+  const wz = a.z - Math.sin(a.th) * p.d;
+  crash.gNow = 0;
+  for (let i = 0; i < 38; i++) {
+    const an = Math.random() * Math.PI * 2;
+    const rad = 0.6 + Math.random() * 1.4;
+    crash.spark(wx + Math.cos(an) * rad, 0.45 + Math.random() * 0.7, wz + Math.sin(an) * rad, 0, 0, 4.5 + Math.random() * 4);
+  }
+  try { sound.event('choc', 0.32); } catch {}
+}
+
+function applyHeroBuild(cfg = null, { sparks = false, resetHp = false } = {}) {
+  const nextCfg = cfg || garage.getRuntimeConfig();
+  activeVehicleCfg = nextCfg;
+  if (resetHp) playerHp.reset(nextCfg);
+  world.applyVehicleConfig(nextCfg);
+  crash.applyVehicleConfig(nextCfg, playerHp);
+  casse.applyVehicleConfig(nextCfg, playerHp);
+  score.applyVehicleConfig(nextCfg);
+
+  if (Q.get('mesh') !== '0') {
+    const seq = ++heroLoadSeq;
+    const glbOverride = Q.get('glb');
+    const carOverride = Q.get('car');
+    if (glbOverride) {
+      heroMesh.load(glbOverride, null, nextCfg.attachments, () => seq === heroLoadSeq).then(() => {
+        if (seq !== heroLoadSeq) return;
+        crash.setPlayerParts(heroMesh.partBoxes);
+        window.__mesh = heroMesh.tris;
+      }).catch(e => console.warn(String(e)));
+    } else if (carOverride === 'jetta' || carOverride === 'proc') {
+      const data = carOverride === 'jetta' ? buildJetta95() : buildSantana();
+      heroMesh.loadProcedural(data);
+      crash.setPlayerParts(heroMesh.partBoxes);
+      window.__mesh = heroMesh.tris;
+    } else {
+      let procData = null;
+      try {
+        procData = buildVehicleProceduralMesh(nextCfg);
+        heroMesh.loadProcedural(procData);
+        if (procData.decalCanvas) heroMesh.uploadDecal(procData.decalCanvas);
+        crash.setPlayerParts(heroMesh.partBoxes);
+        window.__mesh = heroMesh.tris;
+        if (window.__wxDiag) window.__wxDiag.hero = `${nextCfg.vehicleId}:proc(${heroMesh.tris})`;
+      } catch (e) {
+        if (window.__wxDiag) window.__wxDiag.hero = `procErr:${String(e.message || e)}`;
+      }
+      if (nextCfg.useGlb) {
+        const decalCanvas = (procData && procData.decalCanvas) || createDecalAtlas(nextCfg.decal);
+        heroMesh.load('car/santana.glb', decalCanvas, nextCfg.attachments, () => seq === heroLoadSeq).then(() => {
+          if (seq !== heroLoadSeq) return;
+          crash.setPlayerParts(heroMesh.partBoxes);
+          window.__mesh = heroMesh.tris;
+          if (window.__wxDiag) window.__wxDiag.hero = `${nextCfg.vehicleId}:glb(${heroMesh.tris})`;
+        }).catch(e => {
+          if (window.__wxDiag) window.__wxDiag.glbErr = String(e.message || e);
+          console.warn(String(e));
+        });
+      }
+    }
+  }
+  if (sparks) spawnGarageUpgradeSparks();
+  return nextCfg;
+}
+
+applyHeroBuild(activeVehicleCfg, { resetHp: true });
 // >>> PIETONS passants en volume près de la caméra ; sans leurs fichiers (ou avec ?pietons=0), les silhouettes plates restent partout
 const pietons = new Pietons3d(gl);
-if (Q.get('pietons') !== '0') pietons.load().catch(e => console.warn(String(e)));
+if (Q.get('pietons') !== '0') {
+  pietons.load()
+    .then(() => { if (window.__wxDiag) window.__wxDiag.pietons = 'ok'; })
+    .catch(e => {
+      if (window.__wxDiag) window.__wxDiag.pietons = 'err:' + String(e.message || e);
+      console.warn(String(e));
+    });
+} else if (window.__wxDiag) {
+  window.__wxDiag.pietons = 'disabled';
+}
 // <<< PIETONS
 const MESH_CULL = { front: gl.FRONT, back: gl.BACK }[Q.get('mcull')] || 0;
 let heros = null;
@@ -423,6 +722,8 @@ function drawHeroMesh(c, pass) {
   pr.set('uCarRoad', c.s, c.d, c.th, c.wheel % (Math.PI * 2));
   pr.set('uCarState', c.brake, c.steer, c.v, 1);
   pr.set('uPaint', c.paint); pr.set('uPaint2', c.paint2);
+  pr.set('uDecal', 3); pr.set('uDecalOn', heroMesh.decalTex ? 1 : 0);
+  if (heroMesh.decalTex) { gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, heroMesh.decalTex); }
   pr.set('uShadowOn', heroMesh.shOk && OMBRE_PROPRE ? 1 : 0); pr.set('uShadowMat', heroMesh.shMat); pr.set('uShadow', 4);
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, heroMesh.shTex);
   crash.carUniforms(pr, c);
@@ -455,12 +756,12 @@ const carsA = new Float32Array(32), carsB = new Float32Array(32);
 const carRot = new Float32Array(9);
 const drawList = [];
 const parked = [];
-const NSDF = num('nsdf', 18), MAXCARBOX = 900;
+const NSDF = num('nsdf', isTouch ? 24 : 36), MAXCARBOX = 900;
 const carBoxes = new Float32Array(MAXCARBOX * 16), carBoxesAll = new Float32Array(MAXCARBOX * 16);
 let nCarBox = 0, nCarBoxAll = 0;
 const tB = {};
-const CAB_OFF = [-0.45, -0.15, -0.55, -0.20], CAB_LEN = [2.5, 2.2, 3.1, 2.4], CAB_H = [0.42, 0.46, 0.60, 0.54];
-const SHAPES = [[0, 0, 0], [1, 0.02, 0], [2, 0.17, 0], [1, 0.10, 0]];
+const CAB_OFF = [-0.15, -0.15, 0.02, -0.18], CAB_LEN = [2.25, 2.30, 4.10, 2.45], CAB_H = [0.48, 0.50, 0.78, 0.55];
+const SHAPES = [[0, 0.03, 0], [1, 0.04, 0], [2, 0.34, 0], [1, 0.10, 0]];
 const CULL = Q.get('cull') === 'back' ? gl.BACK : gl.FRONT;
 const P_EXPOSURE = num('exp', 0.36), P_BLOOM = num('bloom', 0.09);
 
@@ -469,6 +770,15 @@ function setCommon(pr) {
   const p = world.p;
   pr.use();
   pr.set('uViewProj', VIEW.vp); pr.set('uCam', VIEW.pos); pr.set('uSunDir', world.sun); pr.set('uTime', time);
+  const sc = world.sceneCfg;
+  if (sc) {
+    pr.set('uSunCol', sc.env.sunColor); pr.set('uSkyZen', sc.env.skyZenith); pr.set('uSkyHor', sc.env.skyHorizon);
+    pr.set('uHazeCol', sc.env.hazeColor); pr.set('uHazeDens', sc.env.hazeDensity);
+    pr.set('uNeonA', sc.env.neonA); pr.set('uNeonB', sc.env.neonB);
+    const pa = sc.palms.palmA, pb = sc.palms.palmB;
+    pr.set('uPalmA', pa.d, pa.sp, pa.jt, pa.h0); pr.set('uPalmB', pb.d, pb.sp, pb.jt, pb.h0);
+    pr.set('uPalmHV', pa.hv, pb.hv); pr.set('uJct', sc.road.jct);
+  }
   pr.set('uSpeed', p.v); pr.set('uOriginXZ', ((world.origin.x % 1024) + 1024) % 1024, ((world.origin.z % 1024) + 1024) % 1024);
   pr.set('uCars', carsA); pr.set('uCarsB', carsB); pr.set('uLdr', LDR ? 1 : 0);
   pr.set('uNoise', 0); pr.set('uPalmTex', 1);
@@ -532,8 +842,28 @@ const ENV = { on: Q.get('env') !== '0', size: num('envsize', isTouch ? 128 : 256
     { f: [0, 1, 0], r: [1, 0, 0], u: [0, 0, 1] }, { f: [0, -1, 0], r: [1, 0, 0], u: [0, 0, -1] },
     { f: [0, 0, 1], r: [1, 0, 0], u: [0, -1, 0] }, { f: [0, 0, -1], r: [-1, 0, 0], u: [0, -1, 0] }],
   proj: new Float32Array(16), view: new Float32Array(16), vp: new Float32Array(16) };
+function bindDummyEnv() {
+  const dt = gl.createTexture();
+  const px = new Uint8Array([140, 130, 125, 255]);
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, dt);
+  for (let i = 0; i < 6; i++) {
+    gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  }
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
+  ENV.tex = dt;
+}
 function initEnv() {
-  if (!ENV.on) return;
+  if (window.__wxDiag) window.__wxDiag.heroShOk = !!heroMesh.shOk;
+  if (!ENV.on) {
+    bindDummyEnv();
+    if (window.__wxDiag) window.__wxDiag.envOn = false;
+    return;
+  }
   const f = hdrFmt(), t = gl.createTexture(), n = ENV.size;
   gl.bindTexture(gl.TEXTURE_CUBE_MAP, t);
   for (let i = 0; i < 6; i++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, f.internal, n, n, 0, f.format, f.type, null);
@@ -554,15 +884,21 @@ function initEnv() {
     ENV.fbs.push(fb);
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) {
+    ENV.on = false;
+    bindDummyEnv();
+    if (window.__wxDiag) window.__wxDiag.envOn = false;
+    return;
+  }
   gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
-  if (!ok) { ENV.on = false; return; }
   ENV.tex = t;
+  if (window.__wxDiag) window.__wxDiag.envOn = true;
   perspective(ENV.proj, Math.PI / 2, 1, 0.3, 26000);
 }
 function renderEnv(cx, cz) {
   if (!ENV.on) return;
   ENV.tick++;
-  const faces = isTouch ? (ENV.tick % 2 ? [0, 1, 4] : [5, 2, 3]) : (ENV.tick < 3 ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5]);
+  const faces = isTouch ? (ENV.tick % 2 ? [0, 1, 4] : [5, 2, 3]) : (ENV.tick < 3 ? [0, 1, 2, 3, 4, 5] : [[0, 1], [2, 3], [4, 5]][ENV.tick % 3]);
   ENV.pos = [cx, 1.05, cz];
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
   gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true);
@@ -587,7 +923,9 @@ function gatherCars() {
   { const j0 = Math.max(1, Math.round(p.s / JCT)); for (let i = 0; i < 3; i++) { const j = j0 - 1 + i, f = j >= 1 ? world.feu(j) : null; feux[i * 4] = j >= 1 ? j * JCT : -1e6; feux[i * 4 + 1] = f ? f.bd : 2; feux[i * 4 + 2] = f ? f.tr : 0; } }
   // <<< CARREFOUR
   drawList.length = 0;
-  drawList.push({ s: p.s, d: p.d, heading: a.th + p.yaw, yawRel: p.yaw, roll: p.roll, pitch: -p.pitch, wheel: p.wheel, brake: p.brake, steer: p.steer, v: p.v, hero: 1, paint: [0.004, 0.165, 0.155], paint2: [0.80, 0.74, 0.60], stripes: 1, th: a.th, shape: SHAPES[0] });
+  const hp1 = (activeVehicleCfg && activeVehicleCfg.paint) ? activeVehicleCfg.paint : [0.54, 0.54, 0.52];
+  const hp2 = (activeVehicleCfg && activeVehicleCfg.paint2) ? activeVehicleCfg.paint2 : hp1;
+  drawList.push({ s: p.s, d: p.d, heading: a.th + p.yaw, yawRel: p.yaw, roll: p.roll, pitch: -p.pitch, wheel: p.wheel, brake: p.brake, steer: p.steer, v: p.v, hero: 1, paint: hp1, paint2: hp2, stripes: 0, th: a.th, shape: SHAPES[1] });
   // >>> CRASH
   crash.decorateHero(drawList[0], a);
   // <<< CRASH
@@ -595,7 +933,7 @@ function gatherCars() {
   const autres = [];
   // DÉTAIL : un tirage par voiture (tir), pour que deux berlines de la même couleur n'aient ni la même plaque ni la même sellerie
   for (const c of world.traffic) if (c.s > p.s - 75 && c.s < p.s + 1480) autres.push({ s: c.s, d: c.d, dir: c.dir, wheel: c.wheel, v: c.cur, paint: c.paint, shape: c.shape, tir: c._tir || (c._tir = (++tirSuite * 0.6180339) % 1 + 0.001) });
-  for (const c of world.parkedNear(parked)) autres.push({ s: c.s, d: c.d, dir: -1, wheel: 0, v: 0, paint: c.paint, shape: c.shape });      // garées : pas de tirage, pour qu'elles ne changent pas de plaque en devenant des épaves
+  for (const c of world.parkedNear(parked)) autres.push({ s: c.s, d: c.d, dir: -1, wheel: 0, v: 0, paint: c.paint, shape: c.shape, parked: 1 });      // garées : pas de tirage, pour qu'elles ne changent pas de plaque en devenant des épaves
   // >>> CARREFOUR voitures qui traversent
   for (const c of world.cross) {
     if (c.body) autres.push({ s: c.body.s, d: c.body.d, dir: 1, wheel: c.body.wheel, v: 0, paint: c.paint, shape: c.shape, body: c.body, tir: c._tir || (c._tir = (++tirSuite * 0.6180339) % 1 + 0.001) });
@@ -605,7 +943,14 @@ function gatherCars() {
   // >>> CRASH épaves : leur orientation, et les voitures garées qui ont été déplacées
   crash.collect(autres);
   // <<< CRASH
-  autres.sort((x, y) => Math.abs(x.s - p.s - 25) - Math.abs(y.s - p.s - 25));
+  const scoreCar = (c) => {
+    const ds = c.s - (p.s + 22), dd = c.d - p.d;
+    let dist = Math.hypot(ds, dd * 1.4);
+    if (c.body) dist *= 0.35;
+    else if (c.parked) dist += 18;
+    return dist;
+  };
+  autres.sort((x, y) => scoreCar(x) - scoreCar(y));
   nCarBox = 0; nCarBoxAll = 0;
   const ox = world.origin.x, oz = world.origin.z;
   for (let i = 0; i < autres.length; i++) {
@@ -624,13 +969,13 @@ function gatherCars() {
       crash.decorate(drawList[drawList.length - 1], c, b);
       // <<< CRASH
     } else if (nCarBox < MAXCARBOX - 3) {
-      boite(carBoxes, nCarBox++, 0, 0, 3.9, 0.26, 1.76, 6, 0.012, 0.012, 0.012);
-      boite(carBoxes, nCarBox++, 0, 0.24, 4.6, 0.60, 1.84, 6, col[0], col[1], col[2]);
+      boite(carBoxes, nCarBox++, 0, 0, 4.3, 0.24, 1.78, 6, 0.012, 0.012, 0.012);
+      boite(carBoxes, nCarBox++, 0, 0.20, 4.6, 0.64, 1.84, 6, col[0], col[1], col[2]);
       boite(carBoxes, nCarBox++, CAB_OFF[c.shape] * c.dir, 0.84, CAB_LEN[c.shape], CAB_H[c.shape], 1.54, 11, col[0], col[1], col[2]);
     }
     if (Math.abs(c.s - p.s) < 420 && nCarBoxAll < MAXCARBOX - 3) {
-      boite(carBoxesAll, nCarBoxAll++, 0, 0, 3.9, 0.26, 1.76, 6, 0.012, 0.012, 0.012);
-      boite(carBoxesAll, nCarBoxAll++, 0, 0.24, 4.6, 0.60, 1.84, 6, col[0], col[1], col[2]);
+      boite(carBoxesAll, nCarBoxAll++, 0, 0, 4.3, 0.24, 1.78, 6, 0.012, 0.012, 0.012);
+      boite(carBoxesAll, nCarBoxAll++, 0, 0.20, 4.6, 0.64, 1.84, 6, col[0], col[1], col[2]);
       boite(carBoxesAll, nCarBoxAll++, CAB_OFF[c.shape] * c.dir, 0.84, CAB_LEN[c.shape], CAB_H[c.shape], 1.54, 11, col[0], col[1], col[2]);
     }
   }
@@ -655,8 +1000,8 @@ function render() {
   const ox = world.origin.x, oz = world.origin.z;
   gatherCars();
   tex(0, noiseTex); tex(1, palmTex);
-  put(inst.carbox.ib, carBoxes, nCarBox * 16);
-  put(inst.carboxAll.ib, carBoxesAll, nCarBoxAll * 16);
+  if (nCarBox > 0) putSub(inst.carbox.ib, carBoxes, nCarBox * 16);
+  if (nCarBoxAll > 0) putSub(inst.carboxAll.ib, carBoxesAll, nCarBoxAll * 16);
   // >>> MAILLAGE la voiture vue du soleil, pour ses ombres propres
   if (heroMesh.ready && OMBRE_PROPRE) {
     const c = drawList[0];
@@ -684,7 +1029,7 @@ function render() {
   setCommon(P.car);
   gl.bindVertexArray(carVao);
   P.car.set('uEnv', 2); P.car.set('uEnvOn', ENV.on ? 1 : 0);
-  P.car.set('uBoxC', 0, 0.78, 0); P.car.set('uBoxH', 1.09, 0.80, 2.50);
+  P.car.set('uBoxC', 0, 0.88, 0); P.car.set('uBoxH', 1.09, 0.90, 2.50);
   heros = null;
   for (const c of drawList) {
     // >>> MAILLAGE
@@ -749,17 +1094,22 @@ function render() {
   const aspect = canvas.width / canvas.height;
   const pr = fsPass(P.comp, T.ldr, T.ldr.w, T.ldr.h);
   pr.set('uScene', 0).set('uBloom', 1).set('uVP', vpt[2] > 0 ? vpt[0] : 0.5, vpt[2] > 0 ? vpt[1] : 0.6);
-  pr.set('uBlur', num('blur', 1) * Math.min(0.125, 0.105 * Math.pow(p.v / 52, 1.1))).set('uSunUv', sun[0], sun[1], sun[2] > 0 ? 1 : 0);
+  const blurRef = Math.max(36, (world.vmax || 44) * 0.85);
+  pr.set('uBlur', num('blur', 1) * Math.min(0.125, 0.105 * Math.pow(p.v / blurRef, 1.1))).set('uSunUv', sun[0], sun[1], sun[2] > 0 ? 1 : 0);
   pr.set('uAspect', aspect).set('uExposure', P_EXPOSURE).set('uBloomK', P_BLOOM).set('uTime', time).set('uRays', num('rays', 0.045));
   // >>> CRASH fondu de remise sur la route, flou réduit pendant le ralenti
-  pr.set('uExposure', P_EXPOSURE * crash.expo).set('uBlur', num('blur', 1) * Math.min(0.125, 0.105 * Math.pow(p.v / 52, 1.1)) * crash.blurK);
+  pr.set('uExposure', P_EXPOSURE * crash.expo).set('uBlur', num('blur', 1) * Math.min(0.125, 0.105 * Math.pow(p.v / blurRef, 1.1)) * (garageShowcase.active ? 0 : crash.blurK));
   // <<< CRASH
+  // >>> MENU 首页动态模糊滤镜
+  const mb = menu ? menu.getBlurUniforms(cam, world, crash) : { blur: 0, dx: 0, dy: 0 };
+  pr.set('uMenuBlur', mb.blur).set('uMenuDir', mb.dx, mb.dy);
+  // <<< MENU
   // >>> PROFONDEUR de champ pendant les plans de crash : la mise au point suit le sujet de la caméra. Ouverture d'un objectif de cinéma
   // (capteur de 24 mm, f/1,8) : les plans serrés en longue focale ont peu de profondeur, les plans larges restent nets.
-  { const cc = crash.cam, on = cc.on && Q.get('dof') !== '0';
+  { const cc = crash.cam, on = cc.on && !!S.depthTex && Q.get('dof') !== '0';
     const zf = on ? Math.max(1.5, Math.hypot(cc.ps - cc.fs, cc.pd - cc.fd, cc.py - cc.fy)) : 10;
     pr.set('uDepth', 2).set('uDof', zf, on ? num('dof', 1) * 0.024 / (4 * 1.8 * cam.tanY * cam.tanY) : 0, 0.017);
-    tex(2, S.depthTex); }
+    if (S.depthTex) tex(2, S.depthTex); }
   // <<< PROFONDEUR
   tex(0, S.tex); tex(1, low.tex);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -768,14 +1118,39 @@ function render() {
   tex(0, T.ldr.tex);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.bindVertexArray(null);
+  if (window.__wxDiag) {
+    const D = window.__wxDiag;
+    D.nBoxes = world.nBoxes;
+    D.nPalms = world.nPalms;
+    D.nPeople = world.nPeople;
+    D.drawCars = drawList.length;
+    D.nCarBox = nCarBox;
+    D._f = (D._f || 0) + 1;
+    if (D._f % 30 === 1) D.glErr = gl.getError();
+  }
+  if (window.__onAfterFinalRender) window.__onAfterFinalRender(gl, canvas);
+  if (settlement && settlement.shouldCaptureSnapshot()) settlement.captureCanvasSnapshot(canvas);
 }
 
 // --- boucle ---
 function tick(dt) {
   resize();
+  // >>> SETTLEMENT 结算界面期间停止局内自动重开，循环播放慢镜视频（或无录像时保持慢速环绕背景）
+  if ((settlement && settlement.isOpen) || (window.__wxHudIsPaused && window.__wxHudIsPaused())) {
+    if (settlement && settlement.hasVideoLoop) return;
+    time += dt * 0.18;
+    if (!crash.cam.on) updateCamera(dt * 0.18);
+    render();
+    return;
+  }
+  // <<< SETTLEMENT
   // >>> CRASH ralenti : le temps du jeu ralentit, pas l'horloge
   const dtReel = dt; dt = crash.scaleDt(dt);
   // <<< CRASH
+  if (menu) {
+    if (menu.isOpen) menu.update(dtReel, dt);
+    else menu.updateTransition(dtReel);
+  }
   readInput(dt);
   let left = dt;
   while (left > 1e-5) { const h = Math.min(left, 1 / 120); world.step(h, input); /* >>> CRASH */ crash.step(h, input); /* <<< CRASH */ /* >>> CASSE */ casse.step(h, input, time); /* <<< CASSE */ left -= h; }
@@ -783,7 +1158,11 @@ function tick(dt) {
   // >>> CRASH
   crash.frame(dtReel, dt, cam);
   // >>> POINTS
-  score.frame(dtReel);
+  if (menu && menu.isOpen) {
+    score.remVues = crash.stats.remises || 0;
+  } else {
+    score.frame(dtReel);
+  }
   // <<< POINTS
   // <<< CRASH
   // >>> CASSE effets par image ; ce qui vient de casser quitte les tampons du décor
@@ -794,9 +1173,15 @@ function tick(dt) {
   if (quoi === 'tout') { world.build(time); uploadWorld('tout'); } else if (quoi) { world.buildPeople(time); uploadWorld('passants'); }
   updateCamera(dt);
   sound.update(dt, world.p, input.gas, input.brake);
-  // >>> SONS répliques liées aux crashs
-  if (crash.stats.remises !== remisesVues) { remisesVues = crash.stats.remises; sound.say('remise', true); }
-  // <<< SONS
+  if (menu && menu.isOpen) {
+    remisesVues = crash.stats.remises || 0;
+  } else {
+    coach.update(dtReel, world.p, input);
+    if (settlement) settlement.noteGameplayFrame(dtReel, crash, canvas, sound);
+    // >>> SONS répliques liées aux crashs
+    if (crash.stats.remises !== remisesVues) { remisesVues = crash.stats.remises; coach.onReset(); }
+    // <<< SONS
+  }
   if (hintTimer > 0) { hintTimer -= dt; if (hintTimer <= 0) hint.classList.remove('on'); }
   render();
 }
@@ -818,33 +1203,265 @@ function adapt(ms) {
 }
 
 const fpsBox = Q.has('fps') ? document.getElementById('fps') : null;
-let last = 0, fAcc = 0, fN = 0;
+let last = 0, fAcc = 0, fN = 0, firstFrameLogged = false;
 function loop(now) {
   requestAnimationFrame(loop);
   if (document.hidden) { last = now; return; }
   const ms = last ? now - last : 16.7;
   last = now;
   adapt(ms);
-  tick(Math.min(0.05, ms / 1000));
-  if (fpsBox) { fAcc += ms; fN++; if (fAcc > 500) { fpsBox.textContent = `${(1000 * fN / fAcc).toFixed(0)} fps · ${T.scene.w}×${T.scene.h}${LDR ? ' · 8-bit' : ''}`; fAcc = 0; fN = 0; } }
+  try {
+    tick(Math.min(0.05, ms / 1000));
+    if (!firstFrameLogged) { firstFrameLogged = true; console.log('[LowSun] first frame:', (performance.now() - T0).toFixed(0) + 'ms'); }
+  } catch (e) { fail(String(e.message || e)); throw e; }
+  if (fpsBox) { fAcc += ms; fN++; if (fAcc > 500) { fpsBox.textContent = `${(1000 * fN / fAcc).toFixed(0)} 帧/秒 · ${T.scene.w}×${T.scene.h}${LDR ? ' · 8位' : ''}`; fAcc = 0; fN = 0; } }
 }
 
 document.addEventListener('visibilitychange', () => { if (document.hidden) sound.suspend(); else { sound.resume(); last = 0; } });
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); });
 canvas.addEventListener('webglcontextrestored', () => location.reload());
 
-hint.textContent = isTouch
-  ? (window.isSecureContext && !tilt.off ? 'Tilt your phone to steer · one finger to accelerate · two to brake' : 'One finger to accelerate · swipe to steer · two fingers to brake')
-  : 'Arrow keys to drive · Space to brake · R radio · L top 100';
+const driveHint = isTouch
+  ? (window.isSecureContext && !tilt.off ? '倾斜手机转向 · 单指按住加速 · 双指按住刹车' : '单指按住加速 · 左右滑动转向 · 双指按住刹车')
+  : '方向键 / WASD 驾驶 · 空格 刹车 · R 切换电台 · L 排行榜';
+hint.textContent = driveHint;
 if (Q.get('hud') !== '0' && !CAP) hint.classList.add('on');
 if (fpsBox) fpsBox.style.display = 'block';
 
 resize();
 initEnv();
-world.build(0);
-uploadWorld();
-cam.heading = world.road.at(world.p.s, tA).th;
-window.game = { world, cam, gl, T, get time() { return time; }, input };
+
+// >>> MENU 场景重置与首页控制
+function resetStageState(s0, d0, cruise) {
+  crash.clearAll();
+  crash.ts = 1; crash.slowHold = 0; crash.slowRun = 0; crash.fade = 0; crash.fadePhase = 0;
+  for (const m of casse.marques.values()) world.palmTable[m.i] = m.v;
+  casse.marques.clear();
+  if (casse.majTable) casse.majTable();
+  casse.partis.clear();
+  casse.trousL.length = 0;
+  if (casse.majTrous) casse.majTrous();
+  casse.M.n = 0; casse.Gr.n = 0; casse.chus.length = 0; casse.palmes.length = 0; casse.jets.length = 0;
+  casse.y = 0; casse.vy = 0; casse.air = false; casse.pitch = 0; casse.pw = 0; casse.roll = 0; casse.rw = 0;
+  casse.camY = 0; casse.coince = 0; casse.noye = 0; casse.enlise = 0; casse.dansEau = 0;
+  casse.Or.fill(0); casse.nOr = 0; casse.orTete = 0;
+
+  world.pietonsPartis.clear();
+  world.ragdolls.length = 0;
+  world.traffic.length = 0;
+  world.cross.length = 0;
+
+  world.cruise = cruise;
+  world.p.s = s0; world.p.d = d0; world.p.v = cruise;
+  world.p.yaw = 0; world.p.steer = 0; world.p.brake = 0; world.p.acc = 0; world.p.roll = 0; world.p.pitch = 0;
+  if (crash.pb) { crash.pb.s = s0; crash.pb.d = d0; crash.pb.vs = cruise; crash.pb.vd = 0; }
+
+  const a0 = world.road.at(s0, tA);
+  cam.heading = a0.th; cam.d = d0; cam.kick = 0; cam.shake = 0;
+  world.build(time);
+  world.stepTraffic(0.016);
+  world.stepCross(0.016);
+  uploadWorld('tout');
+}
+
+function openHomeMenu() {
+  if (!menu) return;
+  if (settlement) { settlement.close(); settlement.resetRoundCapture(); }
+  keys.clear(); pointers.clear();
+  coach.clearSub();
+  score.classement(false);
+  const finEl = document.getElementById('fin');
+  if (finEl) finEl.classList.remove('on');
+  sound.voixOn = false;
+  if (!menu.audioOn && sound.ctx) sound.setMuted(true);
+  menu.openMenu();
+}
+
+function openSettlement() {
+  if (!settlement || settlement.isOpen) return;
+  keys.clear(); pointers.clear();
+  coach.clearSub();
+  if (sound.curVoiceSrc) { try { sound.curVoiceSrc.stop(); } catch {} sound.curVoiceSrc = null; }
+  savedSoundMuted = sound.muted;
+  sound.voixOn = false;
+  if (sound.ctx) sound.setMuted(true);
+  crash.fadePhase = 0;
+  crash.fade = 0;
+  const summary = score.finalizeRound({ showLegacyToast: false, runOnFin: false });
+  score.remVues = crash.stats.remises || 0;
+  remisesVues = crash.stats.remises || 0;
+  settlement.open({ summary, stage: menu.selectedStage, canvas });
+}
+
+settlement = new SettlementController({
+  root: document.getElementById('settlement'),
+  onRetry() {
+    const stage = menu.selectedStage;
+    const mode = menu.selectedMode;
+    settlement.close();
+    settlement.resetRoundCapture();
+    window.__input = null;
+    keys.clear(); pointers.clear();
+    resetStageState(stage.s0, stage.d0, stage.cruise);
+    crash.setMode(mode === 'crash');
+    score.total = 0; score.vu = 0; score.serie = null;
+    score.partie = { autos: 0, objets: 0, tours: 0, series: 0, max: 0, maxMult: 1, items: {}, itemPts: {} };
+    score.remVues = crash.stats.remises || 0;
+    remisesVues = crash.stats.remises || 0;
+    sound.voixOn = Q.get('voix') !== '0';
+    sound.setMuted(savedSoundMuted);
+    userActive = false;
+    gesture();
+    if (Q.get('hud') !== '0') { hint.textContent = driveHint; hint.classList.add('on'); hintTimer = 4.5; }
+    canvas.focus();
+  },
+  onHome() {
+    openHomeMenu();
+  },
+  onLeaderboard() {
+    score.classement(true);
+  },
+});
+
+crash.onRoundEnd = () => {
+  if (window.__wxOnRoundEnd) {
+    if (window.__wxHudCanEndRound && !window.__wxHudCanEndRound()) return false;
+    keys.clear();
+    pointers.clear();
+    crash.fadePhase = 0;
+    crash.fade = 0;
+    const summary = score.finalizeRound({ showLegacyToast: false, runOnFin: false });
+    const earnings = garage.depositRoundEarnings(summary.pts);
+    summary.total = summary.pts;
+    summary.flatBonus = earnings.flatBonus;
+    summary.addedCoins = earnings.added;
+    summary.coinsAfter = earnings.coins;
+    summary.vehicleName = activeVehicleCfg.vehicleName;
+    score.remVues = crash.stats.remises || 0;
+    remisesVues = crash.stats.remises || 0;
+    return !!window.__wxOnRoundEnd(summary);
+  }
+  if (!startWithMenu || menu?.isOpen || settlement?.isOpen || !crash.on) return false;
+  openSettlement();
+  return true;
+};
+
+const menuBtn = document.getElementById('menubtn');
+if (menuBtn) {
+  if (!startWithMenu || Q.get('hud') === '0') menuBtn.style.display = 'none';
+  menuBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    openHomeMenu();
+  });
+}
+
+menu = new MenuController({
+  root: document.getElementById('home-menu'),
+  world,
+  crash,
+  score,
+  resetStageState,
+  initialMode: Q.get('mode') === 'normal' ? 'safe' : 'crash',
+  onToggleAudio(on) {
+    sound.voixOn = false;
+    if (on) { sound.start(); sound.setMuted(false); }
+    else if (sound.ctx) sound.setMuted(true);
+  },
+  onStartGame({ stage, mode }) {
+    if (settlement) { settlement.close(); settlement.resetRoundCapture(); }
+    window.__input = null;
+    keys.clear(); pointers.clear();
+    resetStageState(stage.s0, stage.d0, stage.cruise);
+    crash.setMode(mode === 'crash');
+    score.total = 0; score.vu = 0; score.serie = null;
+    score.partie = { autos: 0, objets: 0, tours: 0, series: 0, max: 0, maxMult: 1, items: {}, itemPts: {} };
+    score.remVues = crash.stats.remises || 0;
+    remisesVues = crash.stats.remises || 0;
+    sound.voixOn = Q.get('voix') !== '0';
+    sound.setMuted(false);
+    userActive = false;
+    gesture();
+    if (Q.get('hud') !== '0') { hint.textContent = driveHint; hint.classList.add('on'); hintTimer = 4.5; }
+    canvas.focus();
+  },
+});
+// <<< MENU
+
+if (startWithMenu) {
+  sound.voixOn = false;
+  menu.openMenu();
+} else {
+  world.build(0);
+  uploadWorld();
+  cam.heading = world.road.at(world.p.s, tA).th;
+  if (window.__wxSearch) crash.setMode(false);
+}
+window.__applySceneConfig = (cfg) => { world.applySceneConfig(cfg); world.build(time); uploadWorld('tout'); };
+window.game = {
+  world,
+  cam,
+  gl,
+  T,
+  get time() { return time; },
+  input,
+  menu,
+  settlement,
+  garage,
+  playerHp,
+  resetStageState,
+  startGesture: gesture,
+  applyHeroBuild,
+  getActiveVehicleConfig: () => activeVehicleCfg,
+  setGarageShowcase(on, restoreCruise = 21) {
+    garageShowcase.active = !!on;
+    if (on) {
+      garageShowcase.pauseSpin = 0;
+      world.p.v = 0;
+      world.cruise = 0;
+      crash.setMode(false);
+    } else if (world.cruise === 0) {
+      world.cruise = restoreCruise || 21;
+      world.p.v = Math.max(world.p.v, world.cruise * 0.7);
+    }
+  },
+  rotateShowcase(dxPx) {
+    garageShowcase.targetYaw += dxPx * 0.011;
+    garageShowcase.pauseSpin = 2.6;
+  },
+  spawnGarageUpgradeSparks,
+  triggerFuelBlast() {
+    if (!crash.on) return { ok: false, reason: 'safe_mode' };
+    const res = playerHp.consumeBlast();
+    if (!res.ok) return res;
+    const blast = crash.triggerFuelBlast(res.radiusM, res.forceMult);
+    if (typeof wx !== 'undefined' && typeof wx.vibrateShort === 'function') {
+      try { wx.vibrateShort({ type: 'heavy' }); } catch {}
+    }
+    return { ...res, victims: blast.victims };
+  },
+  restartRound(stage, mode) {
+    const st = stage || (menu && menu.selectedStage) || { s0: 40, d0: 1.95, cruise: 21 };
+    const md = mode || 'crash';
+    garageShowcase.active = false;
+    window.__input = null;
+    keys.clear();
+    pointers.clear();
+    const cfg = applyHeroBuild(garage.getRuntimeConfig(), { resetHp: true });
+    resetStageState(st.s0, st.d0, st.cruise);
+    crash.setMode(md === 'crash');
+    score.total = 0;
+    score.vu = 0;
+    score.serie = null;
+    score.partie = { autos: 0, objets: 0, tours: 0, series: 0, max: 0, maxMult: 1, items: {}, itemPts: {} };
+    score.remVues = crash.stats.remises || 0;
+    remisesVues = crash.stats.remises || 0;
+    sound.voixOn = Q.get('voix') !== '0';
+    sound.setMuted(false);
+    userActive = false;
+    gesture();
+    return cfg;
+  }
+};
 // >>> CRASH
 window.game.crash = crash;
 window.game.score = score;
@@ -852,8 +1469,25 @@ window.game.sound = sound;
 window.game.pietons = pietons;
 // <<< CRASH
 window.game.casse = casse;       // CASSE
+window.game.coach = coach;
 if (CAP) {
+  for (const pr of Object.values(P)) pr.finish();
   window.__frame = (ms) => { tick(ms / 1000); };
   window.__shot = (q = 0.92) => canvas.toDataURL('image/jpeg', q);
   window.__ready = true;
-} else requestAnimationFrame(loop);
+} else {
+  const coreProgs = Object.values(P);
+  const waitReady = () => {
+    try {
+      if (coreProgs.every(pr => pr.ready())) {
+        console.log('[LowSun] shaders ready:', (performance.now() - T0).toFixed(0) + 'ms');
+        hint.textContent = driveHint;
+        requestAnimationFrame(loop);
+        return;
+      }
+    } catch (e) { fail(String(e.message || e)); throw e; }
+    if (Q.get('hud') !== '0') { hint.textContent = '正在加载场景…'; hint.classList.add('on'); }
+    requestAnimationFrame(waitReady);
+  };
+  requestAnimationFrame(waitReady);
+}

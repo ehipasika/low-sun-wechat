@@ -19,9 +19,21 @@ uniform vec4 uCars[8];        // s, d, demi-longueur, demi-largeur
 uniform vec4 uCarsB[8];       // hauteur, lacet relatif, garde au sol, 0
 uniform float uLdr;
 uniform float uSunDisk;
+uniform vec3 uSunCol;
+uniform vec3 uSkyZen;
+uniform vec3 uSkyHor;
+uniform vec3 uHazeCol;
+uniform float uHazeDens;
+uniform vec3 uNeonA;
+uniform vec3 uNeonB;
+uniform vec4 uPalmA;   // d, sp, jt, h0
+uniform vec4 uPalmB;   // d, sp, jt, h0
+uniform vec2 uPalmHV;  // hvA, hvB
+uniform float uJct;
 
 const float PI = 3.14159265;
-const vec3 SUN_E = vec3(1.95, 1.36, 0.88);
+vec3 getSunE(){ return dot(uSunCol, uSunCol) > 0.001 ? uSunCol : vec3(1.95, 1.36, 0.88); }
+#define SUN_E getSunE()
 
 float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float hash21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -46,8 +58,8 @@ float sat(float x){ return clamp(x, 0.0, 1.0); }
 vec3 skyBase(vec3 d){
   float mu = max(dot(d, uSunDir), 0.0);
   float y = max(d.y, 0.0);
-  vec3 zen = vec3(0.36, 0.47, 0.68);
-  vec3 hor = vec3(0.70, 0.66, 0.63);
+  vec3 zen = dot(uSkyZen, uSkyZen) > 0.001 ? uSkyZen : vec3(0.34, 0.44, 0.66);
+  vec3 hor = dot(uSkyHor, uSkyHor) > 0.001 ? uSkyHor : vec3(0.74, 0.65, 0.58);
   vec3 c = mix(hor, zen, 1.0 - exp(-y * 2.2));
   c += vec3(2.3, 1.85, 1.25) * pow(mu, 8.0) + vec3(8.5, 6.6, 4.3) * pow(mu, 40.0) + vec3(26.0, 21.0, 15.0) * pow(mu, 300.0);
   return c;
@@ -79,10 +91,12 @@ vec3 skyFull(vec3 d){
 // --- brume ---
 vec3 hazeColor(vec3 v){
   float mu = max(dot(v, uSunDir), 0.0);
-  return vec3(0.56, 0.55, 0.57) + vec3(0.85, 0.66, 0.42) * pow(mu, 8.0) + vec3(2.5, 1.95, 1.3) * pow(mu, 40.0);
+  vec3 hc = dot(uHazeCol, uHazeCol) > 0.001 ? uHazeCol : vec3(0.58, 0.54, 0.53);
+  return hc + vec3(0.88, 0.66, 0.42) * pow(mu, 8.0) + vec3(2.5, 1.95, 1.3) * pow(mu, 40.0);
 }
 vec3 applyHaze(vec3 col, vec3 toFrag, float dist){
-  float f = 1.0 - exp(-dist * 0.00105);
+  float dens = uHazeDens > 0.0 ? uHazeDens : 0.00105;
+  float f = 1.0 - exp(-dist * dens);
   f = min(f, 0.965);
   return mix(col, hazeColor(toFrag), f);
 }
@@ -99,11 +113,17 @@ vec3 ambient(vec3 n){
 // sunL : direction horizontale du soleil dans le repère local (x vers la mer, y vers l'avant).
 vec4 palmInfo(float k, float row){ return texelFetch(uPalmTex, ivec2(int(mod(k, 1024.0)), int(row)), 0); }
 float palmRowShadow(vec2 sd, float y, vec2 sunL, float tanEl, float row){
-  float DP = row < 0.5 ? 9.4 : 17.2;
-  float SP = row < 0.5 ? 13.0 : 21.0;
-  float JT = row < 0.5 ? 4.0 : 6.0;
-  float H0 = row < 0.5 ? 9.5 : 12.0;
-  float HV = row < 0.5 ? 4.5 : 5.0;
+  vec4 pa = uPalmA.x > 0.1 ? uPalmA : vec4(9.4, 13.0, 4.0, 9.5);
+  vec4 pb = uPalmB.x > 0.1 ? uPalmB : vec4(17.2, 21.0, 6.0, 12.0);
+  float hvA = uPalmHV.x > 0.01 ? uPalmHV.x : 4.5;
+  float hvB = uPalmHV.y > 0.01 ? uPalmHV.y : 5.0;
+  float jct = uJct > 1.0 ? uJct : 960.0;
+  float halfJ = jct * 0.5;
+  float DP = row < 0.5 ? pa.x : pb.x;
+  float SP = row < 0.5 ? pa.y : pb.y;
+  float JT = row < 0.5 ? pa.z : pb.z;
+  float H0 = row < 0.5 ? pa.w : pb.w;
+  float HV = row < 0.5 ? hvA : hvB;
   float lat = DP - sd.y;
   if (lat <= 0.05 || sunL.x < 0.06) return 0.0;
   float inv = 1.0 / sunL.x;
@@ -117,16 +137,18 @@ float palmRowShadow(vec2 sd, float y, vec2 sunL, float tanEl, float row){
     vec4 pi = palmInfo(kk, row);
     float sk = kk * SP + (pi.r - 0.5) * JT;
     if (pi.a == 0.0) continue;                                                   // CASSE : palmier abattu, plus d'ombre
-    if (sk > 480.0 && abs(mod(sk + 480.0, 960.0) - 480.0) < 12.0) continue;      // CARREFOUR : pas de palmier dans le passage
-    float H = H0 + pi.g * HV;
+    if (sk > halfJ && abs(mod(sk + halfJ, jct) - halfJ) < 12.0) continue;        // CARREFOUR : pas de palmier dans le passage
+    float isBanyan = step(0.28, pi.a);
+    float H = (H0 + pi.g * HV) * mix(1.0, 0.72, isBanyan);
     float dperp = abs(sp - sk) * sunL.x;
     float pen = run * 0.0093 + 0.03;
-    float tr = (1.0 - smoothstep(max(0.13 - pen * 0.5, 0.0), 0.13 + pen * 0.5, dperp)) * min(1.0, 0.30 / pen) * step(hgt, H + 0.5);
-    vec2 cc = vec2(dperp, hgt - H - 0.4);
+    float trW = mix(0.13, 0.34, isBanyan);
+    float tr = (1.0 - smoothstep(max(trW - pen * 0.5, 0.0), trW + pen * 0.5, dperp)) * min(1.0, (trW * 2.3) / pen) * step(hgt, H + 0.5);
+    vec2 cc = vec2(dperp, hgt - H - mix(0.4, 1.3, isBanyan));
     float ang = atan(cc.y, cc.x + 0.0001);
-    float fr = 0.66 + 0.34 * sin(ang * 9.0 + kk * 3.1);
-    float rr = length(cc / vec2(3.3, 2.5));
-    float cr = (1.0 - smoothstep(0.50 * fr, 1.02 * fr, rr)) * 0.86;
+    float fr = mix(0.66 + 0.34 * sin(ang * 9.0 + kk * 3.1), 0.86 + 0.14 * sin(ang * 5.0 + kk * 2.3), isBanyan);
+    float rr = length(cc / mix(vec2(3.3, 2.5), vec2(4.9, 3.1), isBanyan));
+    float cr = (1.0 - smoothstep(mix(0.50, 0.72, isBanyan) * fr, mix(1.02, 1.05, isBanyan) * fr, rr)) * mix(0.86, 0.94, isBanyan);
     sh = max(sh, max(tr * 0.92, cr));
   }
   return sh;

@@ -3,7 +3,8 @@
 import { Program } from './glx.js';
 import { FX_VS, FX_FS, SKID_VS, SKID_FS, DEB_VS, DEB_FS } from './sh_fx.js';
 import { CAR_PAINTS, CFG, JCT, jctDist } from './world.js';
-import { G, HL, HW, FL, FW, HC, BOXY, BOXH, WALL, WHEELS, mkRigid, derive, setUpright, integrate, resolve, resolveFixe, obb, energy, lowest, contacts, overlap } from './crash_phys.js';
+import { G, MAX_BLAST_V, HL, HW, FL, FW, HC, BOXY, BOXH, WALL, WHEELS, mkRigid, setBodyMass, derive, setUpright, integrate, resolve, resolveFixe, obb, energy, lowest, contacts, overlap } from './crash_phys.js';
+import { classifyCarCategory } from './core/player_hp.js';
 import { CrashCam } from './crash_cam.js';
 
 const SERIEUX = 4.0;                             // vitesse de rapprochement (m/s) à partir de laquelle c'est un vrai choc
@@ -64,6 +65,9 @@ export class Crash {
     this.seed = 20261128;
     this.nextId = 1;
     this.pb = this.mkBody('joueur');
+    this.vehCfg = null;
+    this.playerHp = null;
+    this.playerParts = null;
     this.bodies = [];
     this.parkedGone = new Set();
     this.playerDyn = false;
@@ -74,6 +78,7 @@ export class Crash {
     this.botT = 0; this.botD = 1.95; this.botGas = 1;
     this.scrapeLvl = 0; this.skidLvl = 0; this.steamLvl = 0; this.nSmoke = 0; this.nCuts = 0; this.hs = false;
     this.stats = { chocs: 0, serieux: 0, remises: 0, reprises: 0, maxSev: 0, invalide: 0, ralentis: 0, coupes: 0, camDansVoiture: 0, sousLeSol: 0, tonneaux: 0, ecarts: 0, carambolages: 0, yMax: 0, pieces: 0, roues: 0, horsRoute: 0, fixes: 0, piecesPercutees: 0 };
+    this.onCrashDetail = null; this.onRoundEnd = null; this.isVoiceHolding = null; this.tWaterSlow = -9; this.tVoiceShot = -9; this.waterShot = null; this.slowWasActive = false;
     this._hit = {}; this._a = {}; this._b = {}; this._park = []; this._park2 = []; this._lead = { gap: 0, v: 0 }; this._v = {}; this._w = {};
     this._c = { nx: 0, ny: 0, nz: 0, px: 0, py: 0, pz: 0, depth: 0 };
     this._cl = []; for (let i = 0; i < 6; i++) this._cl.push({ nx: 0, ny: 0, nz: 0, px: 0, py: 0, pz: 0, depth: 0 });
@@ -112,6 +117,19 @@ export class Crash {
     this.initGL();
     this.initUI();
     world.crash = this;
+  }
+
+  // 注入冻结车辆配置与 HP 控制器（ADR-0003 单向只读注入）
+  applyVehicleConfig(cfg, playerHp = null) {
+    this.vehCfg = cfg || null;
+    if (playerHp !== undefined) this.playerHp = playerHp;
+    const mass = (cfg && cfg.massKg) ? cfg.massKg : 1450;
+    setBodyMass(this.pb, mass);
+  }
+
+  // 根据装甲/引擎属性计算抗失控霸体阈值（m/s）
+  get staggerSev() {
+    return (this.vehCfg && this.vehCfg.staggerSev) ? this.vehCfg.staggerSev : 8.5;
   }
 
   rnd() { this.seed = (Math.imul(this.seed, 1664525) + 1013904223) | 0; return (this.seed >>> 0) / 4294967296; }
@@ -163,11 +181,19 @@ export class Crash {
   }
 
   // ---------- temps ----------
+  voiceHold() {
+    return !!(this.isVoiceHolding && this.isVoiceHolding());
+  }
   scaleDt(dt) {
     this.tReal += dt;
+    const holdVoice = this.voiceHold();
+    if (holdVoice) {
+      this.slowHold = Math.max(this.slowHold, 0.35);
+      this.slowTarget = Math.min(this.slowTarget, 0.22);
+    }
     // >>> CAMÉRAS rythme du ralenti : entrée en rampe (elle commence un instant avant le choc, voir guette()), sortie en rampe longue,
     // d'abord douce puis franche ; entre deux chocs d'un carambolage le temps reprend, et replonge au choc suivant
-    if (this.slowHold > 0 && this.slowRun < 7.5) {      // DURÉE : des crashs qui durent un peu plus longtemps
+    if (this.slowHold > 0 && (holdVoice || this.slowRun < 7.5)) {      // DURÉE : des crashs qui durent un peu plus longtemps, et restent au ralenti tant que le commentaire tourne
       this.ts += (this.slowTarget - this.ts) * (1 - Math.exp(-dt / 0.085));
       this.slowHold -= dt; this.slowRun += dt;
     } else {
@@ -176,16 +202,28 @@ export class Crash {
       this.slowRun = Math.max(0, this.slowRun - dt * 0.7);
       if (this.ts > 0.985) { this.ts = 1; this.slowRun = 0; }
     }
+    const inSlow = this.ts < 0.65;
+    if (inSlow && !this.slowWasActive && this.onCrashDetail) this.onCrashDetail('slow_enter', { ts: this.ts, camType: this.cam.type });
+    this.slowWasActive = inSlow;
     return dt * this.ts;
     // <<< CAMÉRAS
+  }
+  triggerWaterSlow(s, d, y, v = 18) {
+    if (!this.on || this.tReal - this.tWaterSlow < 4.0) return;
+    this.tWaterSlow = this.tReal;
+    this.slowTarget = 0.20;
+    this.slowHold = Math.max(this.slowHold, 2.6);
+    this.calm = 0; this.redresse = false;
+    this.waterShot = { s, d, y: Math.max(0.4, y), v };
+    this.shot({ s, d, y: Math.max(0.4, y), A: this.pb, B: null, kind: 'fixe', dir: 1, sev: Math.max(12, v * 0.7), side: -1 }, 0.3);
   }
   get expo() { const k = 1 - this.fade; return k * k; }
   // focale de la caméra de crash : on impose l'angle de champ voulu, quel que soit celui de la caméra de conduite
   get fovK() {
     if (!this.cam.on) return 1;
-    const c = this.gl.canvas, aspect = c.width / c.height, cm = this.camRef, k = this.world.p.v / 72;
+    const c = this.gl.canvas, aspect = c.width / c.height, cm = this.camRef, vmax = this.world.vmax || 44, k = Math.min(1.25, this.world.p.v / vmax);
     let base = Math.tan(32.5 * Math.PI / 180) * 9 / 16;
-    if (aspect < 16 / 9) base = Math.min(Math.tan(37 * Math.PI / 180), Math.tan(32.5 * Math.PI / 180) / aspect);
+    if (aspect < 16 / 9) base = Math.min(Math.tan(43 * Math.PI / 180), Math.tan(32.5 * Math.PI / 180) / aspect);
     base *= 1 + 0.20 * k * k + 0.035 * ((cm && cm.kick) || 0);
     return this.cam.tan * (aspect < 1.2 ? 1.5 : 1) / base;
   }
@@ -471,7 +509,7 @@ export class Crash {
     if (b.y > this.stats.yMax) this.stats.yMax = b.y;
     const fwd = b.vs * Math.cos(b.yaw) + b.vd * Math.sin(b.yaw);
     b.wheel += fwd / 0.335 * dt * (1 - L[0]);
-    if (up0 > 0 && b.upY <= 0 && !b.flipped) { b.flipped = true; if (b === this.pb || Math.abs(b.s - this.pb.s) < 60) this.stats.tonneaux++; }
+    if (up0 > 0 && b.upY <= 0 && !b.flipped) { b.flipped = true; if (b === this.pb || Math.abs(b.s - this.pb.s) < 60) { this.stats.tonneaux++; if (this.onCrashDetail) this.onCrashDetail('tonneau', { player: b === this.pb, sev: 20 }); } }
     // réception au sol
     if (b.air) { b.wasAir = true; b.vyMin = Math.min(b.vyMin, b.vy); }
     else if (b.wasAir) { if (b.vyMin < -2.6 && b.tLand <= 0) this.landing(b, -b.vyMin); b.wasAir = false; b.vyMin = 0; }
@@ -574,11 +612,11 @@ export class Crash {
     const py = X.y - HC + 0.30 + this.rnd() * 0.3;
     this.gNow = this.gAt(ps, pd);
     const gerbe = (n, k) => { const a = this.toWorld(ps, pd, this._b), v = this.velWorld(a.th, X.vs, X.vd, this._v); for (let i = 0; i < n; i++) this.spark(a.x, py + this.rnd() * 0.3, a.z, v.vx * 0.5, v.vz * 0.5, k); return a; };
-    if (kin && (leger || vn < SERIEUX)) {
-      // petit obstacle, ou choc lent : on garde la main, la voiture encaisse et ralentit
-      const dv = leger ? (1.2 * vn * masse / (X.m + masse)) : vn * 0.9;
+    if (kin && (leger || vn < SERIEUX || (this.playerHp && !this.playerHp.isWrecked && vn < this.staggerSev * 1.15))) {
+      // 轻中撞击固定物或霸体抗失控区间：保持操控权，扣血并反馈震动与形变
+      const dv = leger ? (1.2 * vn * masse / (X.m + masse)) : Math.min(vn * 0.55, 8);
       p.v = Math.max(0, p.v - dv);
-      if (!leger) { p.s -= ns * (pen + 0.02); p.d -= nd * (pen + 0.02); p.yaw = clamp(p.yaw - nd * 0.04, -0.3, 0.3); }
+      if (!leger) { p.s -= ns * (pen + 0.02); p.d -= nd * (pen + 0.02); p.yaw = clamp(p.yaw - nd * 0.06, -0.35, 0.35); }
       this.dent(X, clamp(ly, -0.95, 0.95), 0.55, clamp(lx, -2.3, 2.3), clamp(vn * (leger ? 0.004 : 0.012), 0.01, 0.08), 0.12, 0.12);
       if (Math.abs(lx) > 1.6 && vn > 9 && lx > 0 && X.dm.bumpF === 0) { X.dm.bumpF = 0.6; X.dm.hangF = ly >= 0 ? 1 : -1; X.dm.tF = 1 + this.rnd() * 2; }
       gerbe(4 + Math.min(10, vn * 0.4), 3 + vn * 0.1);
@@ -612,6 +650,7 @@ export class Crash {
       this.noise('choc', clamp(sev / 28, 0.2, 1));
     }
     if (this.onImpact) this.onImpact(X, null, sev, true);                       // POINTS : choc contre le décor (B = null)
+    if (this.onCrashDetail && X === pb && sev >= 4) this.onCrashDetail('impact', { sev, otherShape: null, kind: 'fixe', camType: this.cam.type });
     if (sev >= SERIEUX) this.stats.serieux++;
     if (X === pb && sev >= RALENTI) {
       this.slowTarget = sev > 20 ? 0.16 : 0.21;
@@ -639,7 +678,10 @@ export class Crash {
       for (let k = k0 - 1; k <= k0 + 1; k++) {
         const p = w.palm(row, k);
         if (Math.abs(p.s - b.s) > 3.6 || jctDist(p.s) < 12) continue;
-        this.fixe(b, p.s, c.d, 0.24, Infinity);
+        const sv = this.fixe(b, p.s, c.d, 0.24, Infinity);
+        if (sv > 0 && (b === this.pb || Math.abs(b.s - this.pb.s) < 40) && w.casse && w.casse.onDetail) {
+          w.casse.onDetail('prop', { type: 'palmier', nom: '大王椰树', heavy: true, voiture: false });
+        }
       }
     }
   }
@@ -727,6 +769,10 @@ export class Crash {
           h.nx = c.nz / hn; h.ny = c.nx / hn; h.depth = c.depth * hn; h.px = c.pz; h.py = c.px;
           const sev = (A.vs - B.vs) * h.nx + (A.vd - B.vd) * h.ny;
           if (sev < SERIEUX) { this.soft(null, h, sev, B); continue; }
+          if (this.playerHp && !this.playerHp.isWrecked && sev < this.staggerSev) {
+            this.ramDynamic(B, h, sev);
+            continue;
+          }
           this.playerDyn = true; this.tDyn = 0;
         }
         this.impact(A, B, h);
@@ -740,23 +786,32 @@ export class Crash {
         if (kinA) {
           const sev = (A.vs - c.cur * c.dir) * h.nx + A.vd * h.ny;
           if (sev < SERIEUX) { this.soft(c, h, sev, null); continue; }
+          if (this.playerHp && !this.playerHp.isWrecked && sev < this.staggerSev) {
+            this.ramDynamic(this.bodyOf(c), h, sev);
+            continue;
+          }
           this.playerDyn = true; this.tDyn = 0;
         }
         if (A !== pb) this.stats.carambolages++;
         this.impact(A, this.bodyOf(c), h);
       }
-      // >>> CARREFOUR voitures qui traversent le boulevard
+      // >>> CARREFOUR voitures qui traversent le boulevard（修复：正确设置旋转矩阵 K.R 与形状校验）
       for (let ci = 0; ci < w.cross.length; ci++) {
         const c = w.cross[ci];
         if (c.body || Math.abs(c.s - A.s) > 6 || Math.abs(c.d - A.d) > 6) continue;
-        const K = this.kin(this.kinN++); this.kinN--;
-        K.cs = K.s = c.s; K.cd = K.d = c.d; K.yaw = c.yaw; K.vs = 0; K.vd = c.cur * c.dir;
-        const touche = obb(A, K, h);
+        const K = this.kin(this.kinN++), f = c.dir > 0 ? 1 : -1; this.kinN--;
+        K.cs = K.s = c.s; K.cd = K.d = c.d; K.yaw = c.yaw; K.vs = 0; K.vd = c.cur * c.dir; K.shape = c.shape;
+        K.R[0] = 0; K.R[1] = 0; K.R[2] = f; K.R[3] = 0; K.R[4] = 1; K.R[5] = 0; K.R[6] = -f; K.R[7] = 0; K.R[8] = 0;
+        const touche = obb(A, K, h) && this.touch(A, K);
         K.vd = 0;
         if (!touche) continue;
         if (kinA) {
           const sev = A.vs * h.nx + (A.vd - c.cur * c.dir) * h.ny;
           if (sev < SERIEUX) { this.soft(null, h, sev, null); continue; }
+          if (this.playerHp && !this.playerHp.isWrecked && sev < this.staggerSev) {
+            this.ramDynamic(this.bodyOfCross(c), h, sev);
+            continue;
+          }
           this.playerDyn = true; this.tDyn = 0;
         }
         if (A !== pb) this.stats.carambolages++;
@@ -771,6 +826,10 @@ export class Crash {
         if (kinA) {
           const sev = A.vs * h.nx + A.vd * h.ny;
           if (sev < SERIEUX) { this.soft(null, h, sev, null); continue; }
+          if (this.playerHp && !this.playerHp.isWrecked && sev < this.staggerSev) {
+            this.ramDynamic(this.bodyOfParked(k), h, sev);
+            continue;
+          }
           this.playerDyn = true; this.tDyn = 0;
         }
         this.impact(A, this.bodyOfParked(k), h);
@@ -856,6 +915,54 @@ export class Crash {
     return b;
   }
 
+  // 霸体顶飞：玩家未超过装甲抗失控阈值且仍有 HP 时，保持操控权直接把目标车顶入 6-DOF 翻滚
+  ramDynamic(B, h, sev) {
+    const p = this.world.p, pb = this.pb;
+    const boost = (this.vehCfg && this.vehCfg.launchImpulseMult) ? this.vehCfg.launchImpulseMult : 1.0;
+    const massFactor = clamp(pb.m / Math.max(900, B.m), 0.65, 1.55);
+    const launch = Math.min(MAX_BLAST_V * 0.85, (6.5 + sev * 1.15) * boost * massFactor);
+    B.sleep = false; B.still = 0; B.gele = false; B.nDes = 0;
+    B.s += h.nx * (h.depth + 0.14); B.d += h.ny * (h.depth + 0.14);
+    B.vs = clamp(B.vs + h.nx * launch, -MAX_BLAST_V, MAX_BLAST_V);
+    B.vd = clamp(B.vd + h.ny * launch + (h.ny >= 0 ? 1 : -1) * (2.2 + this.rnd() * 2.5), -MAX_BLAST_V, MAX_BLAST_V);
+    B.vy = clamp(B.vy + 1.8 + sev * 0.22 * boost, 0, 9.5);
+    const spinDir = h.ny >= 0 ? 1 : -1;
+    B.w[1] += spinDir * (2.6 + sev * 0.25);
+    B.w[2] += spinDir * (1.8 + sev * 0.18);
+    derive(B);
+
+    // 玩家轻度减速与震动（不失控）
+    const slowRatio = clamp(0.10 + (B.m / pb.m) * 0.08, 0.08, 0.24);
+    p.v = Math.max(4, p.v * (1 - slowRatio));
+    p.s -= h.nx * Math.min(0.25, h.depth * 0.5);
+    p.d -= h.ny * Math.min(0.25, h.depth * 0.5);
+    p.yaw = clamp(p.yaw - h.ny * 0.05, -0.32, 0.32);
+
+    // 形变、粒子与音效
+    const dE = 0.5 * B.m * sev * sev * 0.35;
+    this.crush(B, h.py, 0.55, h.px, h.ny, 0, h.nx, dE * 0.75, sev * 1.1);
+    this.crush(pb, h.py, 0.55, h.px, -h.ny, 0, -h.nx, dE * 0.22, sev * 0.75);
+    this.choc(pb, B, h.px, h.py, 0.55, h.nx, h.ny, sev * 1.15, 0, 0);
+    this.shakeReq = Math.max(this.shakeReq, clamp(sev * 0.015, 0.04, 0.24));
+    this.noise('choc', clamp(sev / 24, 0.25, 0.85));
+    this.stats.chocs++; this.stats.serieux++;
+    this.stats.maxSev = Math.max(this.stats.maxSev, sev);
+    this.tChoc = this.tReal;
+    if (this.onImpact) this.onImpact(pb, B, sev * 1.1, true);
+    if (this.onCrashDetail && sev >= 4) this.onCrashDetail('impact', { sev, otherShape: B.shape, kind: B.kind, camType: this.cam.type });
+
+    if (this.playerHp) {
+      const angleDot = Math.abs(h.nx * Math.cos(pb.yaw) + h.ny * Math.sin(pb.yaw));
+      const res = this.playerHp.applyCollisionDamage({ sev, category: classifyCarCategory(B), angleDot });
+      if (res && res.wrecked) {
+        this.playerDyn = true;
+        this.tDyn = 0;
+        this.slowTarget = 0.18;
+        this.slowHold = Math.max(this.slowHold, 2.2);
+      }
+    }
+  }
+
   // Frôlement : on reste aux commandes, les deux voitures se repoussent dans une gerbe d'étincelles.
   soft(c, h, sev, B) {
     const p = this.world.p, pb = this.pb;
@@ -873,6 +980,7 @@ export class Crash {
       this.dent(pb, h.ny > 0 ? 0.95 : -0.95, 0.62, clamp(h.px - pb.s, -2, 2), 0.03 + s * 0.008, 0.40);
       this.stats.serieux++;
       if (this.onImpact) this.onImpact(pb, X, 5 + s * 2.5, true);              // POINTS
+      if (this.onCrashDetail) this.onCrashDetail('impact', { sev: 5 + s * 2.5, otherShape: X ? X.shape : null, kind: X ? X.kind : 'trafic', camType: this.cam.type });
       this.slowTarget = 0.24; this.slowHold = Math.max(this.slowHold, 2.4);
       this.noise('choc', 0.35);
       this.shot({ s: h.px, d: h.py, y: 0.6, A: pb, B: X, kind: 'cote', dir: 1, sev: 9, side: h.ny > 0 ? -1 : 1 }, 0.05);
@@ -941,8 +1049,23 @@ export class Crash {
     const sev = resolve(A, B, nx, ny, nz, c.px, c.py, c.pz, 0.05 + 0.22 * Math.exp(-Math.max(sev0, 0) / 5), 0.45);
     // les autres points de contact : là aussi les tôles cessent de se rapprocher
     for (let i = 1; i < nc; i++) { const q = L[i]; resolve(A, B, q.nx, q.ny, q.nz, q.px, q.py, q.pz, 0, 0.45); }
+    // 暴躁引擎撞飞冲量倍率：仅对被玩家撞击的对方车辆施加额外飞散速度，并锁定 MAX_BLAST_V 上限
+    const boost = (this.vehCfg && this.vehCfg.launchImpulseMult) ? this.vehCfg.launchImpulseMult : 1.0;
+    if (boost > 1.001 && sev > 3 && (A === pb || B === pb)) {
+      const other = A === pb ? B : A;
+      const sg = A === pb ? 1 : -1;
+      const extra = sev * (boost - 1.0) * 0.55;
+      other.vd = clamp(other.vd + sg * nx * extra, -MAX_BLAST_V, MAX_BLAST_V);
+      other.vs = clamp(other.vs + sg * nz * extra, -MAX_BLAST_V, MAX_BLAST_V);
+      other.vy = clamp(other.vy + Math.min(3.5, extra * 0.35), -MAX_BLAST_V, 12);
+    }
     derive(A); derive(B);
     if (sev <= 0) return;
+    if (this.playerHp && sev >= 2.0 && (A === pb || B === pb)) {
+      const other = A === pb ? B : A;
+      const angleDot = Math.abs(nz * Math.cos(pb.yaw) + nx * Math.sin(pb.yaw));
+      this.playerHp.applyCollisionDamage({ sev, category: classifyCarCategory(other), angleDot });
+    }
     // le gain de vitesse verticale suit la violence du choc : rien à 30 km/h, un vrai envol à 200
     { const cap = Math.abs(c.ny) > 0.8 ? clamp(sev * 0.12, 1.5, 5) : clamp(sev * 0.19 - 0.4, 1.0, 10.5);
       if (A.vy > Math.max(vyA, 0) + cap) A.vy = Math.max(vyA, 0) + cap;
@@ -956,6 +1079,7 @@ export class Crash {
     const near = Math.abs(A.s - pb.s) < 60;
     this.stats.chocs++; this.stats.maxSev = Math.max(this.stats.maxSev, sev);
     if (this.onImpact) this.onImpact(A, B, sev, near);                      // POINTS
+    if (this.onCrashDetail && (A === pb || B === pb) && sev >= 4) { const other = A === pb ? B : A; this.onCrashDetail('impact', { sev, otherShape: other ? other.shape : null, kind: other ? other.kind : 'trafic', camType: this.cam.type }); }
     if (sev < 1.2) return;
     A.crashT = 0; B.crashT = 0;
     A.nDes = 0; B.nDes = 0;      // CARAMBOLAGE : un vrai choc, le garde-fou de repos (desserre) repart de zéro
@@ -1026,7 +1150,10 @@ export class Crash {
     else if (!was && this.slowHold > 0 && this.ts > 0.9) this.stats.ralentis++;
   }
 
-  paintOf(b) { return b === this.pb ? [0.004, 0.165, 0.155] : (CAR_PAINTS[b.paint] || [0.2, 0.2, 0.2]); }
+  paintOf(b) {
+    if (b === this.pb) return (this.vehCfg && this.vehCfg.paint) ? this.vehCfg.paint : [0.54, 0.54, 0.52];
+    return CAR_PAINTS[b.paint] || [0.2, 0.2, 0.2];
+  }
 
   // Enfoncement local (repère de la voiture) : au plus quatre, les plus proches fusionnent.
   dent(X, lx, ly, lz, depth, r, cap = 0.36) {
@@ -1053,12 +1180,15 @@ export class Crash {
     const dx = px - X.d, dy = py - X.y, dz = pz - X.s;
     const lx = clamp(R[0] * dx + R[3] * dy + R[6] * dz, -0.95, 0.95), ly = clamp(R[1] * dx + R[4] * dy + R[7] * dz + HC, 0.15, 1.3), lz = clamp(R[2] * dx + R[5] * dy + R[8] * dz, -2.3, 2.3);
     const nlx = R[0] * fx + R[3] * fy + R[6] * fz, nly = R[1] * fx + R[4] * fy + R[7] * fz, nlz = R[2] * fx + R[5] * fy + R[8] * fz;
+    const stiff = (X === this.pb && this.vehCfg && this.vehCfg.crushStiffMult) ? this.vehCfg.crushStiffMult : 1.0;
+    const wheelRes = (X === this.pb && this.vehCfg && this.vehCfg.wheelResistMult) ? this.vehCfg.wheelResistMult : 1.0;
+    const kf = KF * stiff, kr = KR * stiff, kside = KSIDE * stiff;
     let gain = 0;
     dm.any = true;
     if (Math.abs(nlz) > 0.55 && Math.abs(lz) > 1.2 && lz * nlz < 0) {
       if (lz > 0) {
         const f0 = dm.front;
-        dm.front = Math.min(0.60, Math.sqrt(f0 * f0 + 2 * E / KF));
+        dm.front = Math.min(0.60, Math.sqrt(f0 * f0 + 2 * E / kf));
         dm.fBias += (clamp(lx / 0.6, -1, 1) - dm.fBias) * (f0 > 0.05 ? 0.4 : 1);
         dm.hood = clamp(dm.front / 0.30, 0, 1);
         gain = dm.front - f0; X.crF = dm.front;
@@ -1067,7 +1197,7 @@ export class Crash {
         if (dm.front > 0.45) X.smoke = Math.max(X.smoke, 8 + this.rnd() * 6);
       } else {
         const r0 = dm.rear;
-        dm.rear = Math.min(0.34, Math.sqrt(r0 * r0 + 2 * E / KR));
+        dm.rear = Math.min(0.34, Math.sqrt(r0 * r0 + 2 * E / kr));
         dm.rBias += (clamp(lx / 0.6, -1, 1) - dm.rBias) * (r0 > 0.05 ? 0.4 : 1);
         dm.trunk = clamp(dm.rear / 0.22, 0, 1);
         gain = dm.rear - r0; X.crR = dm.rear;
@@ -1076,25 +1206,25 @@ export class Crash {
       }
       gain *= Math.abs(nlz);
     } else if (Math.abs(nly) > 0.7) {
-      if (ly > 0.9) dm.roof = Math.min(0.24, dm.roof + Math.sqrt(2 * E / 2.5e6));
+      if (ly > 0.9) dm.roof = Math.min(0.24, dm.roof + Math.sqrt(2 * E / (2.5e6 * stiff)));
     } else {
       // enfoncement latéral : large, à hauteur de portière
       const side = lx >= 0 ? 0.95 : -0.95;
       let w0 = 0;
       for (const q of dm.dents) if (Math.abs(q.x - side) < 0.1 && Math.abs(q.z - lz) < 0.8) w0 = Math.max(w0, q.w);
-      const w1 = Math.min(0.34, Math.sqrt(w0 * w0 + 2 * E / KSIDE));
+      const w1 = Math.min(0.34, Math.sqrt(w0 * w0 + 2 * E / kside));
       this.dent(X, side, clamp(ly, 0.45, 0.80), lz, w1, 1.15, 0.34);
       gain = (w1 - w0) * Math.abs(nlx) * 0.8;
     }
     // un coup local en plus, pour le détail
-    if (sev > 2.5) this.dent(X, lx, ly, lz, clamp(sev * 0.005, 0.02, 0.11), 0.16, 0.16);
-    for (let i = 0; i < 4; i++) if (sev > 8 && Math.hypot(lx - WHEELS[i][0], lz - WHEELS[i][1]) < 0.85) dm.wheels[i] = Math.max(dm.wheels[i], clamp((sev - 8) / 13, 0.25, 1));
+    if (sev > 2.5) this.dent(X, lx, ly, lz, clamp(sev * 0.005 / Math.sqrt(stiff), 0.02, 0.11), 0.16, 0.16);
+    for (let i = 0; i < 4; i++) if (sev > 8 * Math.sqrt(wheelRes) && Math.hypot(lx - WHEELS[i][0], lz - WHEELS[i][1]) < 0.85) dm.wheels[i] = Math.max(dm.wheels[i], clamp((sev - 8) / (13 * wheelRes), 0.20, 1));
     if (sev > 7) dm.glass = Math.max(dm.glass, 1);
     if (sev > 19 && dm.glass < 2) dm.glass = 2;
-    if (sev > 6.5 && lz > 1.7 && dm.bumpF === 0) { dm.bumpF = clamp(0.3 + sev * 0.03, 0.4, 1); dm.hangF = lx >= 0 ? 1 : -1; dm.tF = 0.5 + this.rnd() * 2.4; if (sev > 20) this.dropBumper(X, 1); }
+    if (sev > 6.5 && lz > 1.7 && dm.bumpF === 0) { dm.bumpF = clamp(0.3 + sev * 0.03, 0.4, 1); dm.hangF = lx >= 0 ? 1 : -1; dm.tF = 0.5 + this.rnd() * 2.4; if (sev > 20 * wheelRes) this.dropBumper(X, 1); }
     // ce qui part pour de bon : une roue prise dans le choc, le capot d'un nez enfoncé, le coffre, une portière, un rétroviseur
     { const P = dm.parts, lat = Math.abs(nlx) > 0.6 && Math.abs(nlz) <= 0.55;
-      if (sev > 11) for (let i = 0; i < 4; i++) if (!P.wheels[i] && Math.hypot(lx - WHEELS[i][0], lz - WHEELS[i][1]) < 1.0 && this.rnd() < clamp((sev - 11) / 24, 0.12, 0.7)) this.detach(X, 1, i);
+      if (sev > 11 * Math.sqrt(wheelRes)) for (let i = 0; i < 4; i++) if (!P.wheels[i] && Math.hypot(lx - WHEELS[i][0], lz - WHEELS[i][1]) < 1.0 && this.rnd() < clamp((sev - 11) / (24 * wheelRes), 0.06, 0.7 / wheelRes)) this.detach(X, 1, i);
       if (lz > 1.2 && dm.front > 0.28 && !P.hood && this.rnd() < 0.5) this.detach(X, 2, 0);
       if (lz < -1.2 && dm.rear > 0.17 && !P.trunk && this.rnd() < 0.45) this.detach(X, 3, 0);
       if (lat) { const sd = lx >= 0 ? 1 : 0; if (sev > 8.5 && Math.abs(lz) < 1.2 && this.rnd() < 0.5) this.detach(X, 4, sd); if (sev > 2.5 && this.rnd() < 0.7) this.detach(X, 6, sd); }
@@ -1105,6 +1235,8 @@ export class Crash {
     // <<< EFFETS
     return Math.max(0, gain) * 0.9;
   }
+
+  setPlayerParts(partBoxes) { this.playerParts = partBoxes || null; }
 
   // Le pare-chocs se détache : une vraie pièce chromée qui tournoie et retombe.
   dropBumper(X, end) {
@@ -1121,16 +1253,36 @@ export class Crash {
     else if (kind === 4) { if (P.doors[idx]) return; P.doors[idx] = 1; }
     else if (kind === 6) { if (P.mirrors[idx]) return; P.mirrors[idx] = 1; }
     else if (kind === 5 && !deja) { if ((idx ? dm.bumpR : dm.bumpF) > 1.5) return; if (idx) dm.bumpR = 2; else dm.bumpF = 2; }
+    if (this.onCrashDetail && Math.abs(X.s - pb.s) < 50) this.onCrashDetail('piece', { partKind: kind, player: X === pb });
     this.stats.pieces++;
     if (Math.abs(X.s - pb.s) > 110) return;
-    // centre de la pièce dans le repère de la voiture
+    // centre et demi-côtés de la pièce dans le repère de la voiture (alignés sur le maillage du joueur si fourni)
     const def = PIECES[kind];
-    let cx = def.c[0], cy = def.c[1], cz = def.c[2];
-    if (kind === 1) { cx = WHEELS[idx][0]; cz = WHEELS[idx][1]; }
-    else if (kind === 4 || kind === 6) cx *= idx ? 1 : -1;
-    else if (kind === 5) cz = idx ? -2.38 + dm.rear : 2.38 - dm.front;
-    else if (kind === 2) cz -= dm.front * 0.5;
-    else if (kind === 3) cz += dm.rear * 0.5;
+    const pp = X === pb ? this.playerParts : null;
+    const pBox = pp && (
+      kind === 1 ? pp.wheel?.[idx] :
+      kind === 2 ? pp.hood :
+      kind === 3 ? pp.trunk :
+      kind === 4 ? pp.doors?.[idx] :
+      kind === 5 ? pp.bumpers?.[idx] :
+      kind === 6 ? pp.mirrors?.[idx] : null
+    );
+    let cx, cy, cz, hx, hy, hz;
+    if (pBox) {
+      cx = pBox.c[0]; cy = pBox.c[1]; cz = pBox.c[2];
+      hx = pBox.h[0]; hy = pBox.h[1]; hz = pBox.h[2];
+      if (kind === 5) cz += idx ? dm.rear : -dm.front;
+      else if (kind === 2) cz -= dm.front * 0.5;
+      else if (kind === 3) cz += dm.rear * 0.5;
+    } else {
+      cx = def.c[0]; cy = def.c[1]; cz = def.c[2];
+      hx = def.h[0]; hy = def.h[1]; hz = def.h[2];
+      if (kind === 1) { cx = WHEELS[idx][0]; cz = WHEELS[idx][1]; }
+      else if (kind === 4 || kind === 6) cx *= idx ? 1 : -1;
+      else if (kind === 5) cz = idx ? -2.38 + dm.rear : 2.38 - dm.front;
+      else if (kind === 2) cz -= dm.front * 0.5;
+      else if (kind === 3) cz += dm.rear * 0.5;
+    }
     const lx = cx, ly = cy - HC, lz = cz;
     const rx = R[0] * lx + R[1] * ly + R[2] * lz, ry = R[3] * lx + R[4] * ly + R[5] * lz, rz = R[6] * lx + R[7] * ly + R[8] * lz;
     const w = X.w;
@@ -1143,7 +1295,7 @@ export class Crash {
     // >>> EFFETS (peinture noircie si la voiture a brûlé)
     const col = kind === 1 ? [0.03, 0.03, 0.032] : kind === 5 || kind === 6 ? [0.55, 0.56, 0.58] : this.peint(X);
     // <<< EFFETS
-    const i = this.piece(kind, X.s + rz, X.d + rx, X.y + ry, vs, vy, vd, def.h[0], def.h[1], def.h[2], col[0], col[1], col[2], kind === 1 ? 2 : kind === 5 || kind === 6 ? 1 : 0.5, 40);
+    const i = this.piece(kind, X.s + rz, X.d + rx, X.y + ry, vs, vy, vd, hx, hy, hz, col[0], col[1], col[2], kind === 1 ? 2 : kind === 5 || kind === 6 ? 1 : 0.5, 40);
     if (i < 0) return;
     const D = this.D, q = X.q;
     D.q[i * 4] = q[0]; D.q[i * 4 + 1] = q[1]; D.q[i * 4 + 2] = q[2]; D.q[i * 4 + 3] = q[3];
@@ -1252,7 +1404,13 @@ export class Crash {
   // Une étincelle lancée à la vitesse (vx, vy, vz). typ : 0 courante, 1 fine et vive, 2 lourde (elle rebondit et se brise), -1 au hasard.
   etinc(x, y, z, vx, vy, vz, typ = -1) {
     const u = this.fr(), hot = 0.5 + this.fr() * 0.5;
+    const gold = this.vehCfg && this.vehCfg.sparkStyle === 'gold';
     if (typ < 0) typ = u < 0.50 ? 0 : u < 0.86 ? 1 : 2;
+    if (gold) {
+      if (typ === 1) return this.fx(0, 1, x, y, z, vx * 1.45, vy * 1.45, vz * 1.45, 0.12 + this.fr() * 0.34, 0.005 + this.fr() * 0.007, 26 * hot, 19 * hot, 3.0 * hot * hot);
+      if (typ === 2) return this.fx(0, 2, x, y, z, vx * 0.6, vy * 0.6 + 0.8, vz * 0.6, 1.0 + this.fr() * 1.2, 0.014 + this.fr() * 0.014, 22 * hot, 14 * hot, 1.8 * hot * hot);
+      return this.fx(0, 0, x, y, z, vx, vy, vz, 0.28 + this.fr() * 0.75, 0.009 + this.fr() * 0.014, 24 * hot, 16 * hot, 2.2 * hot * hot);
+    }
     if (typ === 1) return this.fx(0, 1, x, y, z, vx * 1.45, vy * 1.45, vz * 1.45, 0.10 + this.fr() * 0.30, 0.004 + this.fr() * 0.006, 21 * hot, 14 * hot * hot, 6 * hot * hot * hot);
     if (typ === 2) return this.fx(0, 2, x, y, z, vx * 0.6, vy * 0.6 + 0.8, vz * 0.6, 1.0 + this.fr() * 1.2, 0.013 + this.fr() * 0.013, 15 * hot, 5.5 * hot * hot, 0.9 * hot * hot * hot);
     return this.fx(0, 0, x, y, z, vx, vy, vz, 0.25 + this.fr() * 0.75, 0.008 + this.fr() * 0.013, 16 * hot, 7.5 * hot * hot, 1.6 * hot * hot * hot);
@@ -1899,6 +2057,7 @@ export class Crash {
     const pres = clamp(1.25 - dist / 70, 0.15, 1);
     this.shakeReq = Math.max(this.shakeReq, 0.45 * pres);
     this.noise('explosion', pres);
+    if (this.onCrashDetail && dist < 70) this.onCrashDetail('explosion', { dist, sev: 30 });
     // pendant une séquence de crash : l'explosion se regarde au ralenti, et l'accident n'est pas fini
     if (this.playerDyn && !this.fadePhase && dist < 70) {
       this.tChoc = this.tReal;
@@ -1952,6 +2111,91 @@ export class Crash {
       if (l > 8.5 || v < Math.max(o.T.vMin, 3) + 2) continue;
       cs.casser(o, ds / (l0 || 1) * v, dd / (l0 || 1) * v, X.s, X.d);
     }
+  }
+
+  // 车库副油箱改装主动技能「二段油箱爆破」：对玩家自身零扣血，将半径内所有车辆无视重量掀翻起火并强制拉入连击池
+  triggerFuelBlast(radiusM = 9.0, forceMult = 1.0) {
+    if (!this.on || this.fadePhase) return { ok: false, victims: 0 };
+    const pb = this.pb, w = this.world, p = w.p;
+    const R = clamp(radiusM, 6, 20);
+    const fm = clamp(forceMult, 0.8, 2.2);
+    const ox = pb.s, od = pb.d, oy = this.playerDyn ? pb.y : (w.casse ? w.casse.y + 0.5 : 0.6);
+
+    // 唤醒范围内所有未转化交通车、路口横穿车与路边停放车
+    const newlyWoken = [];
+    for (const c of w.traffic) {
+      if (c.body || Math.hypot(c.s - ox, c.d - od) > R) continue;
+      const b = this.bodyOf(c); b.age = 0.25; newlyWoken.push(b);
+    }
+    for (const c of w.cross) {
+      if (c.body || Math.hypot(c.s - ox, c.d - od) > R) continue;
+      const b = this.bodyOfCross(c); b.age = 0.25; newlyWoken.push(b);
+    }
+    for (const k of this.parked()) {
+      if (Math.hypot(k.s - ox, k.d - od) > R || this.parkedGone.has(Math.round((k.s - 3.3) / 6.6))) continue;
+      newlyWoken.push(this.bodyOfParked(k));
+    }
+
+    let victims = 0;
+    for (const b of this.bodies) {
+      const ds = b.s - ox, dd = b.d - od, l = Math.hypot(ds, dd);
+      if (l > R) continue;
+      victims++;
+      const k = Math.max(0.25, 1 - l / R);
+      const us = l > 0.25 ? ds / l : 1, ud = l > 0.25 ? dd / l : (this.fr() < 0.5 ? 1 : -1);
+      const f = Math.min(MAX_BLAST_V * 0.85, (14 + 14 * k) * fm);
+      b.sleep = false; b.still = 0; b.gele = false; b.nDes = 0;
+      b.vs = clamp(b.vs + us * f, -MAX_BLAST_V, MAX_BLAST_V);
+      b.vd = clamp(b.vd + ud * f, -MAX_BLAST_V, MAX_BLAST_V);
+      b.vy = clamp(Math.max(b.vy, 0) + (5.2 + 4.8 * k) * Math.min(1.4, fm), 0, 12.5);
+      b.w[0] += (this.fr() - 0.5) * 8; b.w[1] += (this.fr() - 0.5) * 9; b.w[2] += (ud >= 0 ? -1 : 1) * (4.5 + 3.5 * k);
+      b.dm.any = true; b.dm.glass = 2;
+      if (!(b.feuDur > 0 || b.feuT > 0)) { b.feuZ = 0; b.feuT = 0.05; }
+      this.crush(b, b.d, 0.6, b.s, -ud, 0, -us, 0.5 * b.m * f * f * 0.2, 22);
+      if (this.onImpact) this.onImpact(pb, b, 22 + 8 * k, true);
+    }
+
+    // 破坏范围内轻质物件与推开行人
+    const cs = w.casse;
+    if (cs && cs.liste && cs.casser) {
+      for (const o of cs.liste) {
+        if (o.parti || o.T.mur || o.T.accroche || o.T.m > 600) continue;
+        const ds = o.cs - ox, dd = o.cd - od, l0 = Math.hypot(ds, dd);
+        if (l0 > R) continue;
+        const v = 22 * (1 - l0 / (R + 2));
+        cs.casser(o, ds / (l0 || 1) * v, dd / (l0 || 1) * v, ox, od);
+      }
+    }
+
+    // 玩家自身零扣血，并获得向前小幅腾空/提速助推
+    if (this.playerDyn) {
+      pb.vy = clamp(Math.max(pb.vy, 0) + 2.4, 0, 7.5);
+      pb.vs = clamp(pb.vs + Math.cos(pb.yaw) * 4.5, -MAX_BLAST_V, MAX_BLAST_V);
+    } else {
+      p.v = Math.min((w.vmax || 44) * 1.08, p.v + 5.0);
+    }
+
+    // 视觉与音效：半空冲击波、火球、火花、爆炸声与短慢镜
+    const a = this.toWorld(ox, od, this._b), x = a.x, z = a.z;
+    const g0 = this.gNow = this.gAt(ox, od);
+    this.fx(6, 0, x, oy + 0.7, z, 0, 0, 0, 0.055, 3.8 + R * 0.12, 32, 24, 12, 1, this.fr() * 6.283);
+    this.lueur(x, oy + 2.2, z, R * 1.8, 56, 32, 10, 0.24);
+    this.fx(7, 0, x, g0 + 0.05, z, 0, 0, 0, 0.45, 1.4, 0.95, 0.72, 0.35, 0.55, 0, 0, R * 4.2);
+    for (let i = 0; i < 14; i++) {
+      const an = this.fr() * 6.283, el = 0.2 + this.fr() * 1.1, sp = 4.5 + this.fr() * 6, dx = Math.cos(an) * Math.cos(el), dy = Math.sin(el), dz = Math.sin(an) * Math.cos(el), g = 0.03 + this.fr() * 0.03;
+      this.fum(3, 3, x + dx * 0.8, oy + 0.5 + dy * 0.6, z + dz * 0.8, dx * sp, dy * sp * 0.7 + 1.4, dz * sp, 1.8 + this.fr() * 1.1, 0.55 + this.fr() * 0.25, g * 1.1, g, g * 0.92, 1.1, 0.35, 0.95);
+    }
+    for (let i = 0; i < 64; i++) {
+      const an = this.fr() * 6.283, el = this.fr() * 1.3, sp = 7 + this.fr() * 15;
+      this.etinc(x + Math.cos(an) * 0.6, oy + 0.5, z + Math.sin(an) * 0.6, Math.cos(an) * Math.cos(el) * sp, Math.sin(el) * sp, Math.sin(an) * Math.cos(el) * sp);
+    }
+    this.shakeReq = Math.max(this.shakeReq, 0.42);
+    this.noise('explosion', 1.0);
+    this.slowTarget = 0.24;
+    this.slowHold = Math.max(this.slowHold, 1.35);
+    this.tChoc = this.tReal;
+    if (this.onCrashDetail) this.onCrashDetail('explosion', { dist: 0, sev: 30, fuelBlast: true, victims });
+    return { ok: true, victims };
   }
 
   // Dessin de toutes les particules et des lueurs, en cinq groupes : opaques (verre, écailles, gouttes), lueurs portées sur le décor, ondes au sol,
@@ -2082,8 +2326,13 @@ export class Crash {
     if (this.sound) this.sound.slow = this.ts;
     // caméra de crash : elle tient tant qu'on n'a pas repris la main ; retour par coupe franche
     const C = this.cam;
-    if (C.on && !this.playerDyn && this.slowHold <= 0 && this.ts > 0.6) C.stop();
+    const holdVoice = this.voiceHold();
+    if (C.on && !this.playerDyn && !holdVoice && this.slowHold <= 0 && this.ts > 0.6) C.stop();
     if (C.on && !this.on) C.stop();
+    if (holdVoice && !this.playerDyn && C.on && this.tReal - this.tVoiceShot > 3.6 && C.since > 3.2 && this.waterShot) {
+      this.tVoiceShot = this.tReal;
+      this.shot({ s: p.s, d: p.d, y: Math.max(0.4, (w.casse && w.casse.y) || 0.4), A: pb, B: null, kind: 'fixe', dir: 1, sev: 14, side: this.rnd() < 0.5 ? 1 : -1 }, 0.3);
+    }
     C.update(dtReal);
     // >>> CAMÉRAS
     if (this.on && !this.fadePhase) this.guette();
@@ -2153,32 +2402,65 @@ export class Crash {
     // mesure : rien ne doit se dessiner sous la route
     if (this.on) { for (const b of this.bodies) if (!b.sleep && lowest(b, w) < -0.30) this.stats.sousLeSol++; if (this.playerDyn && lowest(pb, w) < -0.30) this.stats.sousLeSol++; }
     // fondu de remise sur la route
-    if (this.fadePhase === 1) { this.fade = Math.min(1, this.fade + dtReal / 0.30); if (this.fade >= 1) { this.replace(); this.fadePhase = 2; } }
+    if (this.fadePhase === 1) {
+      if (this.onRoundEnd && this.onRoundEnd()) return;
+      this.fade = Math.min(1, this.fade + dtReal / 0.30); if (this.fade >= 1) { this.replace(); this.fadePhase = 2; }
+    }
     else if (this.fadePhase === 2) { this.fade = Math.max(0, this.fade - dtReal / 0.45); if (this.fade <= 0) this.fadePhase = 0; }
+    // 濒危血量（≤35%）强制引擎盖翘起并喷射蒸汽提示
+    if (this.on && this.playerHp && this.playerHp.isCritical) {
+      pb.dm.any = true;
+      pb.dm.hood = Math.max(pb.dm.hood, 0.65);
+      pb.dm.steam = Math.max(pb.dm.steam, 1.5);
+    }
+    // HP 归零后等待刚体停稳（< 1.2 m/s 或 2.8s）再由 playerHp 发射 onVehicleWrecked
+    if (this.on && this.playerHp && !this.fadePhase) {
+      const spd = this.playerDyn ? Math.hypot(pb.vs, pb.vd, pb.vy) : p.v;
+      const wreckedNow = this.playerHp.step(dtReal, { speedMs: spd, isAir: !!pb.air, isPlayerDyn: this.playerDyn });
+      if (wreckedNow && !holdVoice) {
+        this.fadePhase = 1;
+        this.stopT = 0;
+        return;
+      }
+    }
     // coincée contre une épave sans élan : même remise en douceur
     if (this.on && !this.playerDyn && !this.fadePhase) {
       this.coince = (this.tReal - this.softT < 0.4 && p.v < 2.5) ? (this.coince || 0) + dtReal : Math.max(0, (this.coince || 0) - dtReal * 0.5);
-      if (this.coince > 1.5) { this.coince = 0; this.fadePhase = 1; }
+      if (this.coince > 1.5 && !holdVoice && !(this.playerHp && !this.playerHp.isWrecked)) { this.coince = 0; this.fadePhase = 1; }
     }
     if (!this.on || !this.playerDyn || this.fadePhase) return;
     // retour aux commandes : dès que la voiture roule droit ; remise sur la route si elle est sur le toit ou arrêtée trop longtemps
     const cy = Math.cos(pb.yaw), sy = Math.sin(pb.yaw), vf = pb.vs * cy + pb.vd * sy, vl = -pb.vs * sy + pb.vd * cy;
     const wm = Math.hypot(pb.w[0], pb.w[1], pb.w[2]);
     const roues = pb.wOn[0] + pb.wOn[1] + pb.wOn[2] + pb.wOn[3] >= 3;
-    const dm = pb.dm, hs = this.hs = dm.front > 0.40 || dm.rear > 0.30 || dm.roof > 0.08 || Math.max(dm.wheels[0], dm.wheels[1], dm.wheels[2], dm.wheels[3]) > 0.55 || dm.parts.wheels[0] + dm.parts.wheels[1] + dm.parts.wheels[2] + dm.parts.wheels[3] > 0 || Math.abs(pb.d) > 7.3;
+    const dm = pb.dm;
+    // 接入 HP 系统后：仅 HP==0 判为报废 hs；仍有 HP 时哪怕翻车或受损也允许短慢镜后自动回正续战
+    const hs = this.hs = this.playerHp
+      ? this.playerHp.isWrecked
+      : (dm.front > 0.40 || dm.rear > 0.30 || dm.roof > 0.08 || Math.max(dm.wheels[0], dm.wheels[1], dm.wheels[2], dm.wheels[3]) > 0.55 || dm.parts.wheels[0] + dm.parts.wheels[1] + dm.parts.wheels[2] + dm.parts.wheels[3] > 0 || Math.abs(pb.d) > 7.3);
     // une voiture trop abîmée (moteur enfoncé, roue pliée, pavillon écrasé) ne repart pas : elle s'arrête, puis on est remis sur la route
     const droit = !hs && pb.upY > 0.992 && wm < 0.45 && Math.abs(pb.yaw) < 0.28 && roues && Math.abs(vl) < 1.6 && vf > -0.5;
     this.calm = droit ? this.calm + dt : 0;
-    if (droit && this.calm > 0.35 && this.tDyn > 0.5 && this.slowHold <= 0) {
+    if (droit && this.calm > 0.35 && this.tDyn > 0.5 && this.slowHold <= 0 && !holdVoice) {
       this.playerDyn = false; this.redresse = false; pb.free = false; this.stats.reprises++;
       p.s = pb.s; p.d = clamp(pb.d, -6.5, 6.5); p.yaw = clamp(pb.yaw, -0.3, 0.3); p.v = Math.max(0, vf); p.brake = 0;
       return;
     }
     const arret = pb.sleep || (Math.hypot(pb.vs, pb.vd) < 0.8 && wm < 0.4 && !pb.air);
+    // HP > 0 且经历 1.5s 翻滚/撞击停稳后：自动平滑回正并把受损轮临时扶正恢复驾驶，保留战损外观
+    if (this.playerHp && !hs && !holdVoice && (arret || this.tDyn > 1.9) && this.tDyn > 0.9) {
+      this.playerDyn = false; this.redresse = false; pb.free = false; this.stats.reprises++;
+      const safeD = clamp(pb.d, -6.0, 6.0);
+      p.s = pb.s; p.d = safeD; p.yaw = 0; p.v = Math.max(10, Math.min(20, Math.hypot(pb.vs, pb.vd) + 6)); p.brake = 0; p.steer = 0;
+      pb.s = p.s; pb.d = p.d; pb.y = HC; pb.vs = p.v; pb.vd = 0; pb.vy = 0; pb.sleep = false; pb.still = 0;
+      setUpright(pb, 0);
+      this.slowHold = 0; this.cam.stop(); this.tDyn = 0; this.calm = 0;
+      return;
+    }
     // arrêtée sur ses roues mais de travers : le pilote redresse sur place et repart, sans fondu
     const debout = pb.upY > 0.97 && roues;
     if (!debout) this.redresse = false;
-    else if (arret && !hs && this.slowHold <= 0 && this.tDyn < 7.5) this.redresse = true;
+    else if (arret && !hs && this.slowHold <= 0 && !holdVoice && this.tDyn < 7.5) this.redresse = true;
     if (this.redresse) {
       pb.sleep = false; pb.still = 0; this.stopT = 0; pb.free = true;
       const ay = Math.abs(pb.yaw), v0 = Math.hypot(pb.vs, pb.vd);
@@ -2186,7 +2468,7 @@ export class Crash {
       const v = ay < 1.0 ? Math.min(4, v0 + 6 * dtReal) : v0 * 0.9;
       pb.y = HC; pb.vy = 0; setUpright(pb, yaw);
       pb.vs = v * Math.cos(yaw); pb.vd = v * Math.sin(yaw);
-      if (this.tDyn > 9) { this.redresse = false; this.fadePhase = 1; }
+      if (this.tDyn > 9 && !holdVoice) { this.redresse = false; this.fadePhase = 1; }
       return;
     }
     this.stopT = arret ? (this.stopT || 0) + dtReal : 0;
@@ -2199,7 +2481,7 @@ export class Crash {
     if (this.cam.gel) this.grosT = (this.grosT || 0) + dtReal;
     if (arret && vive && this.stopT > 0.5 && this.cam.on && !this.cam.temoin && !this.cam.suit && this.cam.since > 1.5 && this.nCuts < 12 && this.cam.ailleurs()) this.nCuts++;
     if (this.grosVu && !this.cam.gel && this.grosT < 1.2 && this.cam.since > 1.2 && (this.nGros || 0) < 2) this.grosVu = false;      // gros plan interrompu aussitôt : il reviendra, une fois
-    if (arret && this.stopT > 0.35 && !this.grosVu && this.cam.on && this.slowHold <= 0 && !vive && !this.cam.gel && !this.cam.suit && !(this.cam.temoin && this.cam.since < 1.2)) {
+    if (arret && this.stopT > 0.35 && !this.grosVu && this.cam.on && ((this.slowHold <= 0 && !vive) || (holdVoice && this.stopT > 0.9 && !vive)) && !this.cam.gel && !this.cam.suit && !(this.cam.temoin && this.cam.since < 1.2)) {
       this.grosT = 0; this.nGros = (this.nGros || 0) + 1;
     // <<< CAMÉRAS
       this.grosVu = true;
@@ -2211,10 +2493,14 @@ export class Crash {
       else if (Math.abs(fd) >= 7 && Math.abs(fd) < 16 && this.cam.travelling(fs, fd, pb.y - HC + 0.7)) this.stats.coupes++;      // CAMÉRAS : épave sortie de la route, travelling depuis le bord de la chaussée
       else { this.grosT = 9; if (this.cam.since > 1.5 && !this.cam.temoin && this.cam.relance()) this.nCuts++; }      // CAMÉRAS : pas de gros plan possible ici, on change au moins d'angle pour finir
     }
+    if (holdVoice && this.cam.on && this.tReal - this.tVoiceShot > 4.0 && this.cam.since > 3.8 && !this.cam.suit) {
+      if (this.cam.gel && this.grosT > 4.2) { this.cam.gel = false; this.cam.relance(); this.tVoiceShot = this.tReal; }
+      else if (!this.cam.gel) { if (!this.cam.ailleurs()) this.cam.relance(); this.tVoiceShot = this.tReal; }
+    }
     if (!arret) this.grosVu = this.grosVu && this.stopT > 0;
     // >>> CARAMBOLAGE tant que la chaîne continue, pas de fondu (vive, calculé plus haut) ; et le gros plan final a le temps de tourner
     const grosFini = !this.cam.on || (this.grosVu && (this.grosT > 2.5 || (!this.cam.gel && this.grosT >= 1.2))) || (this.stopT > 7 && !this.cam.gel);
-    if ((arret && this.stopT > (hs ? 2.7 : 1.3) && this.slowHold <= 0 && !vive && grosFini) || this.tDyn > (vive ? 13 : 11)) { this.fadePhase = 1; this.stopT = 0; }
+    if ((!this.playerHp || hs) && ((arret && this.stopT > (hs ? 2.7 : 1.3) && this.slowHold <= 0 && !vive && grosFini) || this.tDyn > (vive ? 13 : 11)) && !holdVoice) { this.fadePhase = 1; this.stopT = 0; }
     // <<< CARAMBOLAGE
   }
 

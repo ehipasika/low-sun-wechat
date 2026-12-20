@@ -2,13 +2,14 @@
 // Le fichier vient de Blender : X = côté gauche, Y = haut, Z = avant. Le jeu a +X à droite : on retourne X et le sens des triangles.
 import { Program } from './glx.js';
 import { CARMESH_VS, CARMESH_FS, CARMESH_DEPTH_FS } from './sh_carmesh.js';
+import { buildModAttachments } from './car_mods.js';
 
 const MATS = ['paint', 'chrome', 'glass', 'rubber', 'black', 'lens_red', 'lens_clear', 'lens_amber', 'reflector', 'leather',
-  'interior_dark', 'wheel_metal', 'brake', 'under', 'wood', 'dial'];
+  'interior_dark', 'wheel_metal', 'brake', 'under', 'wood', 'dial', 'sign', 'plate'];
 const TRANSP = new Set(['glass', 'lens_clear']);
 // Groupes de pièces : 0 le reste, 1 pare-chocs avant, 2 pare-chocs arrière, 3 et 4 rétroviseurs gauche et droit,
 // 5 capot, 6 coffre, 7 et 8 portières gauche et droite. Les quatre derniers sont découpés dans la coque à la lecture.
-const GROUPES = [['front_bumper', 1], ['rear_bumper', 2], ['ext_mirror_L', 3], ['ext_mirror_R', 4], ['ext_handle_L', 7], ['ext_handle_R', 8]];
+const GROUPES = [['front_bumper', 1], ['rear_bumper', 2], ['ext_mirror_L', 3], ['ext_mirror_R', 4], ['ext_handle_L', 7], ['ext_handle_R', 8], ['hood', 5], ['trunk', 6], ['door_L', 7], ['door_R', 8]];
 const NG = 9;
 function groupeDansCoque(cx, cy, cz, nx, ny) {
   if (ny > 0.45 && Math.abs(cx) < 0.79 && cy > 0.74 && cz > 1.00 && cz < 2.17) return 5;
@@ -29,6 +30,9 @@ function lireGlb(buf) {
     const off = bin0 + (bv.byteOffset || 0) + (a.byteOffset || 0);
     const T = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array, 5121: Uint8Array, 5122: Int16Array, 5120: Int8Array }[a.componentType];
     const stride = bv.byteStride || T.BYTES_PER_ELEMENT * nc;
+    if (!a.normalized && stride === T.BYTES_PER_ELEMENT * nc && off % T.BYTES_PER_ELEMENT === 0) {
+      return { data: new T(buf, off, a.count * nc), nc, count: a.count };
+    }
     const out = new Float32Array(a.count * nc);
     const lire = { 5126: 'getFloat32', 5125: 'getUint32', 5123: 'getUint16', 5121: 'getUint8', 5122: 'getInt16', 5120: 'getInt8' }[a.componentType];
     const norm = a.normalized ? { 5123: 1 / 65535, 5121: 1 / 255, 5122: 1 / 32767, 5120: 1 / 127 }[a.componentType] || 1 : 1;
@@ -57,9 +61,10 @@ function lireGlb(buf) {
       if (pr.mode !== undefined && pr.mode !== 4) continue;
       const pos = acc(pr.attributes.POSITION), nrm = pr.attributes.NORMAL !== undefined ? acc(pr.attributes.NORMAL) : null;
       const col = pr.attributes.COLOR_0 !== undefined ? acc(pr.attributes.COLOR_0) : null;
+      const uv = pr.attributes.TEXCOORD_0 !== undefined ? acc(pr.attributes.TEXCOORD_0) : null;
       const idx = pr.indices !== undefined ? acc(pr.indices).data : Float32Array.from({ length: pos.count }, (_, k) => k);
       const mat = pr.material !== undefined ? json.materials[pr.material].name : 'paint';
-      prims.push({ pos, nrm, col, idx, mat });
+      prims.push({ pos, nrm, col, uv, idx, mat });
     }
     pieces.push({ name: n.name || '', M, prims });
   });
@@ -93,6 +98,120 @@ export class CarMesh {
     gl.activeTexture(gl.TEXTURE0);
     this.shMat = new Float32Array(16);
     this.id3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    this.decalTex = null;
+    this.partBoxes = null;
+    this._glbCache = new Map();
+  }
+
+  uploadDecal(canvas) {
+    if (!canvas) return;
+    const gl = this.gl;
+    if (this.decalTex) gl.deleteTexture(this.decalTex);
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (aniso) {
+      const maxA = gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+      gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxA));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    this.decalTex = tex;
+  }
+
+  loadProcedural(data) {
+    this.buildProcedural(data);
+    this.ready = true;
+    return this;
+  }
+
+  buildProcedural(data) {
+    const gl = this.gl;
+    const V = data.verts;
+    let totalIdx = 0;
+    for (const l of data.opaque) totalIdx += l.length;
+    for (const w of data.wheels) totalIdx += w.idx.length;
+    for (const l of data.verre) totalIdx += l.length;
+    const I = new Uint32Array(totalIdx);
+    let ioff = 0;
+    const ranger = (L) => L.map(l => { const start = ioff; I.set(l, ioff); ioff += l.length; return [start, l.length]; });
+    this.opaque = ranger(data.opaque);
+    this.wheels = data.wheels.map(w => {
+      const r = { name: w.name, piv: w.piv, front: w.front, rang: w.rang, start: ioff, count: w.idx.length };
+      I.set(w.idx, ioff);
+      ioff += w.idx.length;
+      return r;
+    });
+    this.verre = ranger(data.verre);
+    this.tris = I.length / 3;
+    this._uploadBuffers(V, I);
+    this._computePartBoxes(V, I);
+    if (data.decalCanvas) this.uploadDecal(data.decalCanvas);
+  }
+
+  // Computes exact local AABBs for detachable crash groups (1..8) and wheels so physics debris boxes match the mesh.
+  _computePartBoxes(V, I, stride = 10) {
+    const boxForRanges = (ranges, ox = 0, oy = 0, oz = 0) => {
+      let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9, count = 0;
+      for (const [start, len] of ranges) {
+        for (let k = start; k < start + len; k++) {
+          const vi = I[k] * stride;
+          const x = V[vi] + ox, y = V[vi + 1] + oy, z = V[vi + 2] + oz;
+          if (x < x0) x0 = x; if (x > x1) x1 = x;
+          if (y < y0) y0 = y; if (y > y1) y1 = y;
+          if (z < z0) z0 = z; if (z > z1) z1 = z;
+          count++;
+        }
+      }
+      if (!count) return null;
+      return {
+        c: [(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5],
+        h: [Math.max(0.02, (x1 - x0) * 0.5), Math.max(0.02, (y1 - y0) * 0.5), Math.max(0.02, (z1 - z0) * 0.5)],
+      };
+    };
+    const gBox = (g, includeGlass = false) => boxForRanges(includeGlass ? [this.opaque[g], this.verre[g]] : [this.opaque[g]]);
+    const wheel = [null, null, null, null];
+    for (const w of this.wheels) {
+      const b = boxForRanges([[w.start, w.count]], w.piv[0], w.piv[1], w.piv[2]);
+      if (b) wheel[w.rang] = { c: [w.piv[0], w.piv[1], w.piv[2]], h: b.h };
+    }
+    this.partBoxes = {
+      wheel,
+      bumpers: [gBox(1), gBox(2)],
+      mirrors: [gBox(3), gBox(4)],
+      hood: gBox(5),
+      trunk: gBox(6),
+      doors: [gBox(7, true), gBox(8, true)],
+    };
+  }
+
+  _uploadBuffers(V, I) {
+    const gl = this.gl;
+    if (this.va) gl.deleteVertexArray(this.va);
+    if (this._vb) gl.deleteBuffer(this._vb);
+    if (this._ib) gl.deleteBuffer(this._ib);
+    this.va = gl.createVertexArray();
+    this._vb = gl.createBuffer();
+    this._ib = gl.createBuffer();
+    gl.bindVertexArray(this.va);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._vb);
+    gl.bufferData(gl.ARRAY_BUFFER, V, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 40, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, 32);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
   }
 
   // Rend la voiture vue du soleil. sun : direction du soleil dans le monde ; rot : matrice 3×3 voiture → monde (par colonnes).
@@ -129,17 +248,29 @@ export class CarMesh {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  async load(url) {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('voiture introuvable : ' + r.status);
-    this.build(lireGlb(await r.arrayBuffer()));
+  async load(url, decalCanvas = null, attachments = null, shouldCommit = null) {
+    let pieces = this._glbCache.get(url);
+    if (!pieces) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('voiture introuvable : ' + r.status);
+      pieces = lireGlb(await r.arrayBuffer());
+      this._glbCache.set(url, pieces);
+    }
+    if (typeof shouldCommit === 'function' && !shouldCommit()) return this;
+    this.build(pieces, attachments);
+    if (decalCanvas) this.uploadDecal(decalCanvas);
+    else if (this.decalTex) { this.gl.deleteTexture(this.decalTex); this.decalTex = null; }
     this.ready = true;
     return this;
   }
 
-  build(pieces) {
+  build(pieces, attachments = null) {
     const gl = this.gl;
-    const V = [];                                   // 8 flottants par sommet
+    const hasSplitParts = pieces.some(p => p.name === 'hood' || p.name === 'door_L');
+    const mod = attachments ? buildModAttachments(attachments) : { verts: new Float32Array(0), idx: [] };
+    let totalVerts = mod.verts.length / 10;
+    for (const pc of pieces) for (const pr of pc.prims) totalVerts += pr.pos.count;
+    const V = new Float32Array(totalVerts * 10);     // 10 flottants par sommet (pos, nrm, mg, uv)
     const lots = { opaque: Array.from({ length: NG }, () => []), verre: Array.from({ length: NG }, () => []), roues: [] };
     let nv = 0;
     const inconnues = new Set();
@@ -151,7 +282,7 @@ export class CarMesh {
       for (const pr of pc.prims) {
         let mi = MATS.indexOf(pr.mat.replace(/\.\d+$/, ''));
         if (mi < 0) { inconnues.add(pr.mat); mi = 4; }
-        const base = nv, P = pr.pos.data, N = pr.nrm ? pr.nrm.data : null, C = pr.col;
+        const base = nv, P = pr.pos.data, N = pr.nrm ? pr.nrm.data : null, C = pr.col, U = pr.uv ? pr.uv.data : null;
         for (let k = 0; k < pr.pos.count; k++) {
           const x = P[k * 3], y = P[k * 3 + 1], z = P[k * 3 + 2];
           let px = M[0] * x + M[4] * y + M[8] * z, py = M[1] * x + M[5] * y + M[9] * z, pz = M[2] * x + M[6] * y + M[10] * z;
@@ -162,16 +293,20 @@ export class CarMesh {
             nx = M[0] * a + M[4] * b + M[8] * c; ny = M[1] * a + M[5] * b + M[9] * c; nz = M[2] * a + M[6] * b + M[10] * c;
             const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
           }
-          V.push(-px, py, pz, -nx, ny, nz, mi + 32 * grp, C ? C.data[k * C.nc] : 1);
+          const o = nv * 10;
+          V[o] = -px; V[o + 1] = py; V[o + 2] = pz;
+          V[o + 3] = -nx; V[o + 4] = ny; V[o + 5] = nz;
+          V[o + 6] = mi + 32 * grp; V[o + 7] = C ? C.data[k * C.nc] : 1;
+          V[o + 8] = U ? U[k * 2] : 0.015; V[o + 9] = U ? U[k * 2 + 1] : 0.015;
           nv++;
         }
-        const verre = TRANSP.has(pr.mat), coque = !roue && !grp && /^body_(shell|glass|trim)/.test(pc.name);
+        const verre = TRANSP.has(pr.mat), coque = !roue && !grp && !hasSplitParts && /^body_(shell|glass|trim)/.test(pc.name);
         for (let k = 0; k + 2 < pr.idx.length; k += 3) {
           const a = base + pr.idx[k], b = base + pr.idx[k + 2], c = base + pr.idx[k + 1];
           let g = grp;
           if (coque) {
-            const cx = (V[a * 8] + V[b * 8] + V[c * 8]) / 3, cy = (V[a * 8 + 1] + V[b * 8 + 1] + V[c * 8 + 1]) / 3, cz = (V[a * 8 + 2] + V[b * 8 + 2] + V[c * 8 + 2]) / 3;
-            g = groupeDansCoque(cx, cy, cz, (V[a * 8 + 3] + V[b * 8 + 3] + V[c * 8 + 3]) / 3, (V[a * 8 + 4] + V[b * 8 + 4] + V[c * 8 + 4]) / 3);
+            const cx = (V[a * 10] + V[b * 10] + V[c * 10]) / 3, cy = (V[a * 10 + 1] + V[b * 10 + 1] + V[c * 10 + 1]) / 3, cz = (V[a * 10 + 2] + V[b * 10 + 2] + V[c * 10 + 2]) / 3;
+            g = groupeDansCoque(cx, cy, cz, (V[a * 10 + 3] + V[b * 10 + 3] + V[c * 10 + 3]) / 3, (V[a * 10 + 4] + V[b * 10 + 4] + V[c * 10 + 4]) / 3);
             if (verre && g < 7) g = 0;                     // seules les vitres de porte suivent leur pièce
           }
           (roue ? (verre ? wVe : wOp) : (verre ? lots.verre : lots.opaque)[g]).push(a, b, c);
@@ -179,24 +314,27 @@ export class CarMesh {
       }
       if (roue) lots.roues.push({ name: pc.name, piv, idx: wOp.concat(wVe), front: piv[2] > 0 });
     }
+    if (mod.idx.length) {
+      const modBase = nv;
+      V.set(mod.verts, modBase * 10);
+      nv += mod.verts.length / 10;
+      for (let k = 0; k < mod.idx.length; k++) lots.opaque[0].push(modBase + mod.idx[k]);
+    }
     if (inconnues.size) console.warn('matières inconnues dans la voiture :', [...inconnues].join(', '));
-    const I = [];
-    const ranger = (L) => L.map(l => { const r = [I.length, l.length]; for (const v of l) I.push(v); return r; });
+    let totalIdx = 0;
+    for (const l of lots.opaque) totalIdx += l.length;
+    for (const w of lots.roues) totalIdx += w.idx.length;
+    for (const l of lots.verre) totalIdx += l.length;
+    const I = new Uint32Array(totalIdx);
+    let ioff = 0;
+    const ranger = (L) => L.map(l => { const start = ioff; I.set(l, ioff); ioff += l.length; return [start, l.length]; });
     this.opaque = ranger(lots.opaque);
     // rang d'une roue dans les dégâts : AVG, AVD, ARG, ARD
-    this.wheels = lots.roues.map(w => { const r = { name: w.name, piv: w.piv, front: w.front, rang: (w.front ? 0 : 2) + (w.piv[0] > 0 ? 1 : 0), start: I.length, count: w.idx.length }; for (const v of w.idx) I.push(v); return r; });
+    this.wheels = lots.roues.map(w => { const r = { name: w.name, piv: w.piv, front: w.front, rang: (w.front ? 0 : 2) + (w.piv[0] > 0 ? 1 : 0), start: ioff, count: w.idx.length }; I.set(w.idx, ioff); ioff += w.idx.length; return r; });
     this.verre = ranger(lots.verre);
     this.tris = I.length / 3;
-    this.va = gl.createVertexArray();
-    gl.bindVertexArray(this.va);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(I), gl.STATIC_DRAW);
-    gl.bindVertexArray(null);
+    this._uploadBuffers(V, I);
+    this._computePartBoxes(V, I);
   }
 
   // Quels groupes ont quitté la voiture, d'après les dégâts du module de crash (dm peut être absent).

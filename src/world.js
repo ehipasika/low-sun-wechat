@@ -1,15 +1,16 @@
 // Le monde : tracé de la route, placement du décor, voiture du joueur, voitures de décor.
 // Tout est déterministe : la même abscisse donne toujours le même décor.
+import { DEFAULT_SCENE_CONFIG, mergeSceneConfig, computeSunDir } from './scene_config.js';
 
 export const CFG = {
-  roadHalf: 7.6,
-  lane: 3.65,
-  palmA: { d: 9.4, sp: 13, jt: 4, h0: 9.5, hv: 4.5 },
-  palmB: { d: 17.2, sp: 21, jt: 6, h0: 12, hv: 5 },
-  cross: 480,
-  block: 120,
-  sunAz: 24 * Math.PI / 180,
-  sunEl: 8.5 * Math.PI / 180,
+  roadHalf: DEFAULT_SCENE_CONFIG.road.roadHalf,
+  lane: DEFAULT_SCENE_CONFIG.road.lane,
+  palmA: { ...DEFAULT_SCENE_CONFIG.palms.palmA },
+  palmB: { ...DEFAULT_SCENE_CONFIG.palms.palmB },
+  cross: DEFAULT_SCENE_CONFIG.road.cross,
+  block: DEFAULT_SCENE_CONFIG.road.block,
+  sunAz: DEFAULT_SCENE_CONFIG.env.sunAzDeg * Math.PI / 180,
+  sunEl: DEFAULT_SCENE_CONFIG.env.sunElDeg * Math.PI / 180,
 };
 
 export function mulberry32(a) {
@@ -27,17 +28,28 @@ function hashN(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x
 function snoise1(x) { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return (hashN(i) * (1 - u) + hashN(i + 1) * u) * 2 - 1; }
 const lin = (hex) => [0, 2, 4].map(i => Math.pow(parseInt(hex.slice(i + 1, i + 3), 16) / 255, 2.2));
 
-const PASTEL = ['#e9a39c', '#dcb0c6', '#a4dab4', '#9bd4cc', '#f0da94', '#f3c096', '#f2e9d8', '#a6cde0', '#f6f2ea'].map(lin);
-const TOWER = ['#7fa6a8', '#8aa0b4', '#b5a48e', '#6f8f9a', '#9fb3b8'].map(lin);
-const WHITE = lin('#efeae0');
-const WOOD = lin('#8a6a4a');
-const NEON = [[1.0, 0.22, 0.48], [0.18, 0.85, 0.85], [1.0, 0.62, 0.16], [0.75, 0.35, 1.0]];
-const AWN = ['#c8553d', '#2f7f7a', '#d8a13a', '#3a5f94', '#b84a6a'].map(lin);
-const UMB = ['#d9534a', '#e8b23c', '#2f8f8a', '#3d6fb0', '#f1ece2', '#e07a3c'].map(lin);
+const PASTEL = ['#d4c7a9', '#c9bfa8', '#b8b4a6', '#aeb7ad', '#c8b496', '#d8cfbe', '#9ea69c', '#bfb8aa', '#ded9ce'].map(lin);
+const TOWER = ['#9a8468', '#8d7a64', '#b4ada2', '#7d7a74', '#a89f92'].map(lin);
+const WHITE = lin('#dcd6ca');
+const WOOD = lin('#7a5234');
+const NEON = [[1.0, 0.14, 0.14], [1.0, 0.72, 0.08], [0.10, 0.92, 0.46], [0.95, 0.18, 0.65], [0.16, 0.80, 0.95]];
+const AWN = ['#1a6343', '#a82c24', '#264b7a', '#b87d22', '#2f6a62'].map(lin);
+const UMB = ['#b82824', '#1d568c', '#1c6b42', '#d49422', '#dcd8ce', '#7c345a'].map(lin);
 export const CAR_PAINTS = [
-  [0.012, 0.012, 0.014], [0.30, 0.30, 0.31], [0.16, 0.17, 0.18], [0.30, 0.03, 0.025],
-  [0.04, 0.08, 0.18], [0.36, 0.33, 0.27], [0.12, 0.14, 0.12], [0.38, 0.20, 0.04],
+  [0.36, 0.025, 0.020], [0.42, 0.04, 0.03], [0.35, 0.36, 0.37], [0.025, 0.055, 0.16],
+  [0.012, 0.012, 0.014], [0.34, 0.30, 0.22], [0.08, 0.14, 0.08], [0.22, 0.23, 0.25],
 ];
+const CAR_SETS = [
+  { w: 0.26, shape: 0, paints: [1, 1, 0] },             // 广州红的士
+  { w: 0.32, shape: 1, paints: [2, 3, 4, 5, 6, 7] },    // 普桑 / 标致505
+  { w: 0.22, shape: 2, paints: [2, 2, 7, 5, 3] },       // 平头面包车 / 丰田海狮
+  { w: 0.20, shape: 3, paints: [4, 4, 2, 5, 3, 7] },    // 丰田皇冠133 / 公爵王
+];
+function pickCar(r1, r2) {
+  let acc = 0, pick = CAR_SETS[0];
+  for (const s of CAR_SETS) { acc += s.w; if (r1 < acc) { pick = s; break; } }
+  return { shape: pick.shape, paint: pick.paints[Math.floor(r2 * pick.paints.length) % pick.paints.length] };
+}
 
 // --- tracé ---
 // >>> CARREFOUR tous les 960 m, la rue de la ville traverse le boulevard et continue sur une jetée carrossable ; une grande courbe y mène
@@ -49,6 +61,7 @@ export function jctDist(s) { const j = Math.round(s / JCT); return j < 1 ? 1e9 :
 export class Road {
   constructor() {
     this.ds = 2;
+    this.curvAmp = 1.0;
     this.x = [0]; this.z = [0]; this.th = [0]; this.k = [0];
   }
   curv(s, th) {
@@ -59,6 +72,7 @@ export class Road {
     const par = j >= 1 ? smooth(45, 80, u) * (1 - smooth(140, 175, u)) : 0;
     k += on * (1 - par) * (0.0020 * snoise1(s / 520 + 3.1) + 0.0010 * snoise1(s / 190 + 17));
     k += (j % 2 ? -1 : 1) * 0.0048 * par;
+    k *= this.curvAmp;
     const e = th / 0.27;
     k -= 0.0032 * e * e * e;
     return clamp(k, -0.0050, 0.0050);
@@ -87,15 +101,15 @@ export class Road {
   }
 }
 
-const RP = [[7.6, 0], [7.6, 0.16], [7.97, 0.16], [19.2, 0.16], [19.25, -0.20], [34, -0.42], [73, -1.25], [150, -1.95]];
+const RP = [[7.6, 0], [7.6, 0.16], [7.97, 0.16], [19.55, 0.16], [19.65, -0.45], [19.72, -1.90], [73, -1.92], [150, -1.95]];
 const LP = [[-7.6, 0], [-7.6, 1], [-7.97, 1], [-12.6, 1], [-70, 1], [-1300, 1]];   // y = 1 → hauteur de bordure
-const MAXBOX = 9000, MAXPALM = 420, MAXPPL = 1400, MAXCARD = 2000;
+const MAXBOX = 15000, MAXPALM = 420, MAXPPL = 1400, MAXCARD = 2000;
 
 function beachY(d) {
-  for (let i = 4; i < RP.length - 1; i++) {
+  for (let i = 3; i < RP.length - 1; i++) {
     if (d <= RP[i + 1][0]) return lerp(RP[i][1], RP[i + 1][1], (d - RP[i][0]) / (RP[i + 1][0] - RP[i][0]));
   }
-  return -1.9;
+  return -1.92;
 }
 
 // >>> MANNEQUIN
@@ -290,25 +304,31 @@ function mqToit(lz) {
 export class World {
   constructor() {
     this.road = new Road();
+    this.sceneCfg = mergeSceneConfig();
+    this.rp = this.sceneCfg.road.rp;
+    this.lp = this.sceneCfg.road.lp;
+    this.palettes = this._compilePalettes(this.sceneCfg.palettes);
     this.palmTable = new Uint8Array(1024 * 2 * 4);
-    const rng = mulberry32(20261127);
+    const rng = mulberry32(this.sceneCfg.rules.seed);
     for (let i = 0; i < this.palmTable.length; i++) this.palmTable[i] = Math.floor(rng() * 256);
     // >>> CASSE le quatrième octet à 0 veut dire « palmier abattu » (lu par les ombres et les jardinières) : aucun palmier ne naît avec
     for (let i = 3; i < this.palmTable.length; i += 4) if (!this.palmTable[i]) this.palmTable[i] = 1;
     this.casse = null; this._obj = null; this._gp = false;
     // <<< CASSE
     this.origin = { x: 0, z: 0 };
-    this.sun = [Math.sin(CFG.sunAz) * Math.cos(CFG.sunEl), Math.sin(CFG.sunEl), Math.cos(CFG.sunAz) * Math.cos(CFG.sunEl)];
+    this.sun = computeSunDir(this.sceneCfg.env);
     this.ROWS = 420; this.STEP = 4;
     this.roadV = new Float32Array(this.ROWS * 2 * 6);
-    this.rightV = new Float32Array(this.ROWS * RP.length * 6);
-    this.leftV = new Float32Array(this.ROWS * LP.length * 6);
+    this.rightV = new Float32Array(this.ROWS * this.rp.length * 6);
+    this.leftV = new Float32Array(this.ROWS * this.lp.length * 6);
     this.boxes = new Float32Array(MAXBOX * 16); this.nBoxes = 0;
     this.palms = new Float32Array(MAXPALM * 8); this.nPalms = 0;
     this.people = new Float32Array(MAXPPL * 8); this.nPeople = 0;
     this.cards = new Float32Array(MAXCARD * 8); this.nCards = 0;
     this.builtS = -1e9; this.builtT = -1e9; this.sStart = 0; this.sEnd = 0;
     this.p = { s: 40, d: 1.95, v: 21, yaw: 0, steer: 0, roll: 0, pitch: 0, wheel: 0, brake: 0, acc: 0, alat: 0, scrape: 0 };
+    this.vehCfg = null;
+    this.vmax = 44;
     this.traffic = [];
     this.trng = mulberry32(99);
     this.pietons = []; this.pietonsPartis = new Set(); this.ragdolls = [];       // TERRAIN : passants proches, passants percutés
@@ -325,37 +345,62 @@ export class World {
     }
     return idx;
   }
-  get rightK() { return RP.length; }
-  get leftK() { return LP.length; }
+  _compilePalettes(p) {
+    return {
+      pastel: p.pastel.map(lin),
+      tower: p.tower.map(lin),
+      neon: p.neon.map(c => [...c]),
+      awn: p.awn.map(lin),
+    };
+  }
+  applySceneConfig(cfg) {
+    const next = mergeSceneConfig(cfg);
+    this.sceneCfg = next;
+    this.rp = next.road.rp;
+    this.lp = next.road.lp;
+    this.sun = computeSunDir(next.env);
+    this.palettes = this._compilePalettes(next.palettes);
+    CFG.roadHalf = next.road.roadHalf;
+    CFG.lane = next.road.lane;
+    CFG.cross = next.road.cross;
+    CFG.block = next.road.block;
+    CFG.palmA = { ...next.palms.palmA };
+    CFG.palmB = { ...next.palms.palmB };
+    CFG.sunAz = next.env.sunAzDeg * Math.PI / 180;
+    CFG.sunEl = next.env.sunElDeg * Math.PI / 180;
+    if (this.road.curvAmp !== next.road.curvAmp) {
+      this.road.curvAmp = next.road.curvAmp;
+      this.road.x = [0]; this.road.z = [0]; this.road.th = [0]; this.road.k = [0];
+    }
+    this.builtS = -1e9;
+    return next;
+  }
+  get rightK() { return this.rp ? this.rp.length : RP.length; }
+  get leftK() { return this.lp ? this.lp.length : LP.length; }
 
   palm(row, k) {
     const c = row === 0 ? CFG.palmA : CFG.palmB;
     const i = (row * 1024 + (((k % 1024) + 1024) % 1024)) * 4, t = this.palmTable;
     return { s: k * c.sp + (t[i] / 255 - 0.5) * c.jt, h: c.h0 + (t[i + 1] / 255) * c.hv, lean: t[i + 2] / 255, v: t[i + 3] / 255, d: c.d };
   }
-  // >>> TERRAIN socle pour rouler partout et tout casser
-  // Hauteur du sol en (s, d) : chaussée à 0, trottoir côté ville, promenade (abaissée aux carrefours), sable en pente jusqu'à l'eau, jetées.
+  // >>> TERRAIN socle pour rouler partout et tout casser (沿江路长堤与珠江直落江岸)
+  // Hauteur du sol en (s, d) : chaussée à 0, trottoir sous les qilou côté ville, promenade en granit jusqu'à 19,55 m, puis chute dans la Rivière des Perles.
   sol(s, d) {
     if (d > 7.6) {
       const jd = jctDist(s), fr = smooth(5.0, 11.0, jd);
-      if (d < 19.2) return 0.16 * fr * smooth(7.6, 7.75, d);
-      if (jd < 5.3 && d < 143.2) return 0;                        // tablier de la jetée du carrefour
+      if (d < 19.55) return 0.16 * fr * smooth(7.6, 7.75, d);
+      if (jd < 5.3 && d < 143.2) return 0;                        // tablier du pont métallique du carrefour
       if (jd < 15 && d >= 143.2 && d < 165.2) return 0;           // plate-forme du bout
-      if (d < 19.3) return lerp(0.16 * fr, -0.20, (d - 19.2) / 0.1);
-      return beachY(d);
+      if (d < 19.72) return lerp(0.16 * fr, -2.55, (d - 19.55) / 0.17);
+      return -2.55;
     }
     if (d < -7.6) return this.curbH(s) * smooth(7.6, 7.75, -d);
     return 0;
   }
-  // Obstacle plein en (s, d) ? Renvoie sa hauteur au-dessus du sol (0 si rien) : façades côté ville, muret de la promenade, pavillon de la jetée.
+  // Obstacle plein en (s, d) ? Renvoie sa hauteur au-dessus du sol (0 si rien) : façades côté ville, pavillon du pont.
   mur(s, d) {
     if (d < -13.9) { const cs = Math.abs(((s + 240) % 480 + 480) % 480 - 240); return cs < 7 ? 0 : 12; }
-    if (d > 19.26 && d < 19.58) {
-      if (jctDist(s) < 12) return 0;
-      const u = ((s % 120) + 120) % 120, i = Math.floor(u / 12);
-      return i < 10 && i % 5 !== 2 && Math.abs(u - (i * 12 + 6)) < 5.85 ? 0.38 : 0;      // 0,38 m au-dessus de la promenade ; un passage tous les 60 m
-    }
-    if (d > 160 && d < 167.5 && jctDist(s) < 6) return 3.4;       // pavillon au bout de la jetée
+    if (d > 160 && d < 167.5 && jctDist(s) < 6) return 3.4;       // pavillon au bout du pont
     return 0;
   }
   // Passants proches du joueur, à leur position de maintenant : { k, s, d, y, h, vel }. k est stable d'une image à l'autre.
@@ -567,7 +612,7 @@ export class World {
           if (trop > 0) { vx -= ax * trop; vy -= ay * trop; vz -= az * trop; }
         }
         if (C[i] & 1) {
-          const v0 = V[j + 1], sable = Q[j] > 19.3;
+          const v0 = V[j + 1], sable = false;
           const rebond = v0 < -1.5 ? -v0 * (sable ? 0.10 : i < 6 ? 0.42 : 0.28) : 0;
           vy = Math.max(rebond, Math.min(vy, 0.5));
           const jt = (sable ? 1.3 : 0.8) * Math.max(vy - v0, 0), vt = Math.hypot(vx, vz);
@@ -649,29 +694,31 @@ export class World {
     this.origin.x = o.x; this.origin.z = o.z;
     this.sStart = sStart; this.sEnd = sEnd;
     const ox = o.x, oz = o.z, a = this._a;
-    const RK = RP.length, LK = LP.length;
+    const rp = this.rp || RP, lp = this.lp || LP;
+    const RK = rp.length, LK = lp.length;
+    const rh = this.sceneCfg ? this.sceneCfg.road.roadHalf : CFG.roadHalf;
     for (let r = 0; r < this.ROWS; r++) {
       const s = sStart + r * this.STEP;
       road.at(s, a);
       const cx = Math.cos(a.th), sn = Math.sin(a.th), bx = a.x - ox, bz = a.z - oz;
       let i = r * 2 * 6;
-      for (const d of [-7.6, 7.6]) {
+      for (const d of [-rh, rh]) {
         this.roadV[i++] = bx + cx * d; this.roadV[i++] = 0; this.roadV[i++] = bz - sn * d;
         this.roadV[i++] = s; this.roadV[i++] = d; this.roadV[i++] = a.th;
       }
       i = r * RK * 6;
       const fr = smooth(5.0, 11.0, jctDist(s));      // CARREFOUR : promenade à niveau de la route
       for (let j = 0; j < RK; j++) {
-        const d = RP[j][0];
-        this.rightV[i++] = bx + cx * d; this.rightV[i++] = RP[j][1] > 0 ? RP[j][1] * fr : RP[j][1]; this.rightV[i++] = bz - sn * d;
+        const d = rp[j][0];
+        this.rightV[i++] = bx + cx * d; this.rightV[i++] = rp[j][1] > 0 ? rp[j][1] * fr : rp[j][1]; this.rightV[i++] = bz - sn * d;
         this.rightV[i++] = s; this.rightV[i++] = d; this.rightV[i++] = a.th;
       }
       const ch = this.curbH(s);
       const lim = a.k < -1e-5 ? -0.85 / -a.k : -1e9;
       i = r * LK * 6;
       for (let j = 0; j < LK; j++) {
-        const d = LP[j][0], dd = Math.max(d, lim);
-        this.leftV[i++] = bx + cx * dd; this.leftV[i++] = LP[j][1] * ch; this.leftV[i++] = bz - sn * dd;
+        const d = lp[j][0], dd = Math.max(d, lim);
+        this.leftV[i++] = bx + cx * dd; this.leftV[i++] = lp[j][1] * ch; this.leftV[i++] = bz - sn * dd;
         this.leftV[i++] = s; this.leftV[i++] = d; this.leftV[i++] = a.th;
       }
     }
@@ -680,13 +727,15 @@ export class World {
     /* >>> CASSE */ if (this.casse) this.casse.debut(); /* <<< CASSE */
     const b0 = Math.floor(sStart / CFG.block), b1 = Math.floor(sEnd / CFG.block);
     for (let b = b0; b <= b1; b++) { this.genLeft(b); this.genRight(b); }
+    const splitBanyan = this.sceneCfg ? this.sceneCfg.rules.palmBanyanSplit : 0.28;
     for (let row = 0; row < 2; row++) {
       const c = row === 0 ? CFG.palmA : CFG.palmB;
       for (let k = Math.ceil((sStart + 4) / c.sp); k <= Math.floor((sEnd - 4) / c.sp); k++) {
         const p = this.palm(row, k);
         if (jctDist(p.s) < 12) continue;               // CARREFOUR
-        const la = (p.lean - 0.5) * 2.2, lb = (p.v - 0.5) * 1.6;
-        this.addPalm(p.s, p.d, 0.16, p.h, p.v * 6.283, la, lb, row === 0 ? 0.95 : 1.12);
+        const isBanyan = p.v >= splitBanyan;
+        const la = (p.lean - 0.5) * (isBanyan ? 0.34 : 0.72), lb = (p.v - 0.5) * (isBanyan ? 0.28 : 0.55);
+        this.addPalm(p.s, p.d, 0.16, isBanyan ? p.h * 0.72 : p.h, p.v * 6.283, la, lb, (row === 0 ? 0.95 : 1.12) * (isBanyan ? 1.05 : 1.0));
       }
     }
     for (let k = Math.ceil((sStart + 8) / 13); k < Math.floor((sEnd - 20) / 13); k++) {
@@ -694,12 +743,12 @@ export class World {
       /* >>> CASSE */ this.objet('guirlande', (p0.s + p1.s) / 2, 9.4); /* <<< CASSE */
       for (let i = 1; i < 9; i++) {
         const t = i / 9;
-        this.addBox(lerp(p0.s, p1.s, t), 9.4, 0.16 + 5.6 - 1.1 * Math.sin(Math.PI * t), 0.09, 0.11, 0.09, 5, [0.46, 0.30, 0.12], 0.5);
+        this.addBox(lerp(p0.s, p1.s, t), 9.4, 0.16 + 5.6 - 1.1 * Math.sin(Math.PI * t), 0.09, 0.11, 0.09, 5, [0.55, 0.24, 0.08], 0.5);
       }
       const ms = (p0.s + p1.s) / 2;
       /* >>> CASSE */ this.objet('jardiniere', ms, 8.60); /* <<< CASSE */
-      this.addBox(ms, 8.60, 0.16, 2.4, 0.36, 0.56, 6, [0.58, 0.54, 0.48], 0.4);
-      this.addBox(ms, 8.60, 0.48, 2.2, 0.30, 0.44, 7, [0.5, 0.5, 0.5], 0.13 + (k % 5) * 0.2);
+      this.addBox(ms, 8.60, 0.16, 2.4, 0.36, 0.56, 6, [0.46, 0.45, 0.43], 0.4);
+      this.addBox(ms, 8.60, 0.48, 2.2, 0.30, 0.44, 7, [0.4, 0.4, 0.4], 0.13 + (k % 5) * 0.2);
     }
     /* >>> CASSE */ this.objet(); /* <<< CASSE */
     this.nCardsFixe = this.nCards;
@@ -759,153 +808,183 @@ export class World {
   }
 
   genLeft(b) {
+    const pal = this.palettes || { pastel: PASTEL, tower: TOWER, neon: NEON, awn: AWN };
+    const rules = this.sceneCfg ? this.sceneCfg.rules : { qilouRatio: 0.68, towerRatio: 0.18, neonDensity: 1.0, stallDensity: 0.55 };
     const rng = mulberry32(b * 9973 + 17);
     const S0 = b * CFG.block, S1 = S0 + CFG.block;
     const dF = -14.2;
     let s = S0 + 1 + rng() * 3;
     for (let guard = 0; guard < 12; guard++) {
-      let w = 15 + rng() * 15;
+      let w = 15 + rng() * 14;
       if (s + w > S1 - 1) w = S1 - 1 - s;
       if (w < 11) break;
       const sc = s + w / 2;
       const cross = Math.round(sc / CFG.cross) * CFG.cross;
       if (Math.abs(sc - cross) < w / 2 + 9) { s += w + 2; continue; }
       const t = rng(), seed = rng();
-      const col = PASTEL[Math.floor(rng() * PASTEL.length)];
+      const col = pal.pastel[Math.floor(rng() * pal.pastel.length)];
       const acc = Math.floor(rng() * 6);
       const pale = col.map(c => lerp(c, 0.85, 0.45));
-      if (t < 0.70) {
-        const floors = 2 + Math.floor(rng() * 3);
+      const yc = this.curbH(sc);
+      if (t < rules.qilouRatio) {
+        // 岭南南洋骑楼：底层铺面退在 d = -14.2，二层以上前挑至 d = -8.95 形成骑楼走廊
+        const floors = 3 + Math.floor(rng() * 3);
         const H = floors * 3.3 + 0.9, depth = 14 + rng() * 6;
         /* >>> CASSE */ this.objet('immeuble', sc, dF); /* <<< CASSE */
         this.addBox(sc, dF - depth / 2, 0, w, H, depth, 0, col, seed, floors, acc);
         /* >>> CASSE */ this.objet(); /* <<< CASSE */
-        for (let f = 0; f < floors; f++) this.addBox(sc, dF + 0.42, f * 3.3 + 2.64, w - 1.0, 0.20, 0.95, 6, WHITE, 0.5);
-        if (floors >= 2 && rng() < 0.65) {
+        // 二至顶层前挑骑楼体量（不纳入 immeuble 墙体，玩家可冲入廊下）
+        this.addBox(sc, -11.58, 3.45, w - 0.12, H - 3.45, 5.25, 0, col, (seed * 1.7 + 0.13) % 1, floors - 1, acc);
+        this.addBox(sc, -11.58, 3.32, w, 0.22, 5.45, 6, WHITE, 0.5);
+        for (let f = 1; f < floors; f++) this.addBox(sc, -8.84, f * 3.3 + 2.64, w - 0.6, 0.18, 0.36, 6, WHITE, 0.5);
+        // 骑楼女儿墙山花装饰
+        this.addBox(sc, -9.06, H, w * 0.38, 0.95, 0.28, 6, col, seed);
+        this.addBox(sc, -9.06, H + 0.95, w * 0.18, 0.65, 0.28, 6, WHITE, seed);
+        if (floors >= 3 && rng() < 0.55) {
           const nb = 1 + Math.floor(rng() * 2), iron = [0.05, 0.05, 0.055];
           for (let i = 0; i < nb; i++) {
-            const bx = sc + (i - (nb - 1) / 2) * w * 0.46 + (rng() - 0.5) * 1.2;
+            const bx = sc + (i - (nb - 1) / 2) * w * 0.45 + (rng() - 0.5) * 1.0;
             for (let f = 1; f < floors; f++) {
               const y = f * 3.3 + 0.62;
-              this.addBox(bx, dF + 0.62, y, 2.9, 0.12, 1.24, 6, WHITE, 0.5);
-              this.addBox(bx, dF + 1.22, y + 0.12, 2.9, 0.98, 0.04, 10, iron, 0.5);
-              this.addBox(bx - 1.43, dF + 0.62, y + 0.12, 0.04, 0.98, 1.24, 10, iron, 0.5);
-              this.addBox(bx + 1.43, dF + 0.62, y + 0.12, 0.04, 0.98, 1.24, 10, iron, 0.5);
+              this.addBox(bx, -8.62, y, 2.8, 0.12, 0.92, 6, WHITE, 0.5);
+              this.addBox(bx, -8.18, y + 0.12, 2.8, 0.96, 0.04, 10, iron, 0.5);
+              this.addBox(bx - 1.38, -8.62, y + 0.12, 0.04, 0.96, 0.92, 10, iron, 0.5);
+              this.addBox(bx + 1.38, -8.62, y + 0.12, 0.04, 0.96, 0.92, 10, iron, 0.5);
             }
           }
         }
-        if (rng() < 0.55) {
-          const fw = 2.2 + rng() * 2.2, off = (rng() - 0.5) * w * 0.35;
-          this.addBox(sc + off, dF + 0.15, 0, fw, H + 1.4 + rng() * 1.8, 1.1, 6, col.map((c, i) => lerp(c, [0.72, 0.30, 0.30, 0.25, 0.58, 0.55][(acc * 3 + i) % 6], 0.55)), rng());
-        }
-        /* >>> CASSE */ this.objet('marquise', sc, dF); /* <<< CASSE */
-        if (rng() < 0.8) this.addBox(sc + (rng() - 0.5) * w * 0.2, dF + 1.15, 2.92, w * (0.35 + rng() * 0.3), 0.22, 2.3, 6, WHITE, rng());
-        /* >>> CASSE */ this.objet('auvent', sc, dF); /* <<< CASSE */
-        if (rng() < 0.6) this.addBox(sc - w * 0.25 + rng() * w * 0.5, dF + 0.80, 2.34, w * (0.25 + rng() * 0.2), 0.12, 1.5, 8, AWN[Math.floor(rng() * AWN.length)], rng());
-        /* >>> CASSE */ this.objet('neon', sc, dF); /* <<< CASSE */
-        if (rng() < 0.55) {
-          const nc = NEON[Math.floor(rng() * NEON.length)], nx = sc + (rng() - 0.5) * w * 0.7;
-          this.addBox(nx, dF + 0.12, 3.6, 0.12, Math.max(1.5, H - 5.2), 0.12, 5, nc, 0.5);
-          if (rng() < 0.5) this.addBox(nx + 0.45, dF + 0.12, 3.6, 0.12, Math.max(1.5, H - 6.2), 0.12, 5, nc, 0.5);
+        // 可撞毁的骑楼方形立柱（沿 d = -9.25 排列）
+        const nCol = Math.max(2, Math.round((w - 1.2) / 3.8));
+        for (let ic = 0; ic <= nCol; ic++) {
+          const px = s + 0.65 + ic * (w - 1.3) / nCol;
+          /* >>> CASSE */ this.objet('pilier', px, -9.25); /* <<< CASSE */
+          this.addBox(px, -9.25, yc, 0.56, 0.44, 0.56, 6, [0.36, 0.35, 0.33], 0.3);
+          this.addBox(px, -9.25, yc + 0.44, 0.44, 2.88 - yc, 0.44, 6, pale, 0.4);
         }
         /* >>> CASSE */ this.objet(); /* <<< CASSE */
-        for (let i = 0; i < 2; i++) this.addBox(sc + (rng() - 0.5) * w * 0.7, dF - depth * (0.25 + rng() * 0.5), H, 1.2 + rng() * 1.6, 0.8 + rng() * 0.8, 1.2 + rng() * 1.4, 6, [0.36, 0.35, 0.33], rng());
-        /* >>> CASSE */ this.objet('enseigne', sc, dF); /* <<< CASSE */
-        if (rng() < 0.6) {
-          const nc = NEON[Math.floor(rng() * NEON.length)];
-          this.addBox(sc + (rng() - 0.5) * w * 0.5, dF + 0.05, 3.05, 2.0 + rng() * 2.2, 0.42, 0.06, 5, nc.map(c => c * 0.42), 0.5);
+        // 港风悬挑霓虹大灯箱（垂直街道伸出，高低错落）与骑楼横匾灯箱
+        const nSign = Math.max(0, Math.round((1 + Math.floor(rng() * 3)) * rules.neonDensity));
+        for (let k = 0; k < nSign; k++) {
+          const nc = pal.neon[Math.floor(rng() * pal.neon.length)];
+          const sxp = s + 2.0 + (k + 0.5) * (w - 4.0) / nSign;
+          const sy0 = 4.2 + rng() * Math.max(1.2, H - 6.8), sh = 1.0 + rng() * 1.9, sz = 1.8 + rng() * 1.5;
+          /* >>> CASSE */ this.objet('neon', sxp, -8.8); /* <<< CASSE */
+          this.addBox(sxp, -8.85 + sz * 0.42, sy0, 0.24, sh, sz, 5, nc, 0.3 + k * 0.23);
+          this.addBox(sxp, -8.92 + sz * 0.2, sy0 + sh * 0.85, 0.06, 0.06, sz * 0.5, 6, [0.06, 0.06, 0.07], 0.2);
+          this.addBox(sxp, -8.92 + sz * 0.2, sy0 + sh * 0.15, 0.06, 0.06, sz * 0.5, 6, [0.06, 0.06, 0.07], 0.2);
         }
+        /* >>> CASSE */ this.objet('enseigne', sc, -8.85); /* <<< CASSE */
+        if (rng() < 0.85) {
+          const nc = pal.neon[Math.floor(rng() * pal.neon.length)];
+          this.addBox(sc + (rng() - 0.5) * w * 0.3, -8.82, 3.50, Math.min(w * 0.65, 6.2), 0.78, 0.18, 5, nc.map(c => c * 0.85), rng());
+        }
+        /* >>> CASSE */ this.objet('auvent', sc, -8.7); /* <<< CASSE */
+        if (rng() < 0.55) this.addBox(sc, -8.35, 2.75, w * 0.62, 0.12, 1.35, 8, pal.awn[Math.floor(rng() * pal.awn.length)], rng());
         /* >>> CASSE */ this.objet(); /* <<< CASSE */
-        this.addBox(sc + (rng() - 0.5) * w * 0.5, dF - depth * 0.3, H + 0.5, 0.10, 3.4 + rng() * 2.5, 0.10, 6, [0.20, 0.20, 0.20], rng());
+        for (let i = 0; i < 2; i++) this.addBox(sc + (rng() - 0.5) * w * 0.6, dF - depth * (0.25 + rng() * 0.5), H, 1.2 + rng() * 1.6, 0.8 + rng() * 0.8, 1.2 + rng() * 1.4, 6, [0.36, 0.35, 0.33], rng());
+        this.addBox(sc + (rng() - 0.5) * w * 0.5, dF - depth * 0.3, H + 0.5, 0.08, 3.8 + rng() * 2.5, 0.08, 6, [0.20, 0.20, 0.20], rng());
         if (rng() < 0.45) this.addBox(sc - w * 0.3, dF - depth * 0.5, H, 2.0, 1.9, 2.0, 6, [0.30, 0.25, 0.20], rng());
-        if (floors >= 3 && rng() < 0.4) this.addBox(sc, dF - depth * 0.5, H, w * 0.5, 2.7, depth * 0.5, 6, col, rng());
-        this.addBox(sc + w * 0.18, dF - depth * 0.6, H, 3.0, 1.6, 3.0, 6, [0.32, 0.31, 0.30], rng());
-      } else if (t < 0.88) {
-        const floors = 6 + Math.floor(rng() * 5);
+        // 骑楼廊下：广式大排档外摆或单车花箱
+        if (rng() < rules.stallDensity) {
+          const nt = Math.max(2, Math.floor((w - 3) / 3.8));
+          for (let i = 0; i < nt; i++) {
+            const ts = s + 1.8 + (i + 0.5) * (w - 3.6) / nt, td = -11.55 + (rng() - 0.5) * 0.6;
+            /* >>> CASSE */ this.objet('table', ts, td); /* <<< CASSE */
+            this.addBox(ts, td, yc, 0.92, 0.74, 0.92, 6, [0.22, 0.14, 0.09], 0.2);
+            const scCol = i % 2 ? [0.58, 0.05, 0.05] : [0.05, 0.16, 0.52];
+            for (const sg of [-1, 1]) {
+              /* >>> CASSE */ this.objet('chaise', ts + sg * 0.75, td); /* <<< CASSE */
+              this.addBox(ts + sg * 0.75, td, yc, 0.34, 0.46, 0.34, 6, scCol, 0.2);
+              if (rng() < 0.72) this.addPerson(ts + sg * 0.76, td + 0.02, yc, 1.28 + rng() * 0.08, rng(), 0);
+            }
+          }
+          /* >>> CASSE */ this.objet('bac', s + 0.8, -11.55); /* <<< CASSE */
+          this.addBox(s + 0.8, -11.55, yc, 0.55, 0.90, 2.2, 7, col, rng());
+          /* >>> CASSE */ this.objet('auventT', sc, -8.5); /* <<< CASSE */
+          this.addBox(sc, -8.35, 2.55, w * 0.78, 0.12, 1.45, 8, AWN[Math.floor(rng() * AWN.length)], rng());
+        } else {
+          const nb = 2 + Math.floor(rng() * 3);
+          /* >>> CASSE */ this.objet('velos', sc, -10.35); /* <<< CASSE */
+          for (let i = 0; i < nb; i++) {
+            const bs = sc + (i - (nb - 1) / 2) * 0.72;
+            this.addBox(bs, -10.35, yc, 0.14, 0.76, 1.55, 10, [0.04, 0.06, 0.05], 0.3);
+            this.addBox(bs, -9.85, yc + 0.76, 0.46, 0.06, 0.12, 6, [0.55, 0.55, 0.56], 0.3);
+          }
+        }
+        /* >>> CASSE */ this.objet(); /* <<< CASSE */
+      } else if (t < rules.qilouRatio + rules.towerRatio) {
+        // 80-90年代沿江路白瓷砖/马赛克商业大厦与老牌宾馆（爱群大厦 / 广州宾馆风格）
+        const floors = 8 + Math.floor(rng() * 7);
         const H = floors * 3.2 + 1.0, depth = 16 + rng() * 4;
-        const c2 = [PASTEL[6], PASTEL[8], PASTEL[5], PASTEL[3], PASTEL[7]][Math.floor(rng() * 5)];
-        /* >>> CASSE */ this.objet('immeuble', sc, dF - 1.5); /* <<< CASSE */
-        this.addBox(sc, dF - 1.5 - depth / 2, 0, w, H, depth, 1, c2, seed, floors, acc);
+        const c2 = [pal.pastel[5], pal.pastel[8], pal.pastel[0], pal.pastel[4], pal.pastel[6]][Math.floor(rng() * 5)];
+        /* >>> CASSE */ this.objet('immeuble', sc, dF); /* <<< CASSE */
+        this.addBox(sc, dF - depth / 2, 0, w, H, depth, 1, c2, seed, floors, acc);
         /* >>> CASSE */ this.objet(); /* <<< CASSE */
         for (let f = 1; f < floors; f++) {
-          this.addBox(sc, dF - 1.5 + 0.65, f * 3.2 - 0.02, w - 0.8, 0.24, 1.4, 6, WHITE, 0.5);
-          this.addBox(sc, dF - 1.5 + 1.33, f * 3.2 + 0.22, w - 0.8, 1.0, 0.04, 10, [0.05, 0.05, 0.055], 0.5);
+          this.addBox(sc, dF + 0.58, f * 3.2 - 0.02, w - 0.6, 0.24, 1.2, 6, WHITE, 0.5);
+          this.addBox(sc, dF + 1.16, f * 3.2 + 0.22, w - 0.6, 0.96, 0.04, 10, [0.05, 0.05, 0.055], 0.5);
         }
-        this.addBox(sc - w * 0.2, dF - 1.5 - depth * 0.5, H, w * 0.3, 2.6, depth * 0.4, 6, c2, rng());
-        if (rng() < 0.5) {
-          this.addBox(sc + w * 0.1, dF - 2.2, H + 1.3, w * 0.5, 3.0, 0.24, 8, AWN[Math.floor(rng() * AWN.length)], rng());
-          for (const o of [-0.2, 0.2]) this.addBox(sc + w * (0.1 + o), dF - 2.5, H, 0.14, 1.4, 0.14, 6, [0.15, 0.15, 0.15], 0.2);
-        }
-        /* >>> CASSE */ this.objet('auvent', sc, dF - 1.5); /* <<< CASSE */
-        this.addBox(sc, dF - 1.5 + 0.9, 2.55, w * 0.8, 0.12, 1.7, 8, AWN[Math.floor(rng() * AWN.length)], rng());
+        this.addBox(sc - w * 0.18, dF - depth * 0.5, H, w * 0.32, 2.8, depth * 0.42, 6, c2, rng());
+        // 楼顶巨型红字/金字霓虹招牌与钢桁架
+        const rnc = rng() < 0.65 ? NEON[0] : NEON[1];
+        this.addBox(sc, dF - 0.3, H, w * 0.68, 2.2, 0.12, 10, [0.08, 0.08, 0.09], 0.5);
+        this.addBox(sc, dF - 0.1, H + 0.4, w * 0.64, 2.1, 0.24, 5, rnc, seed);
+        /* >>> CASSE */ this.objet('marquise', sc, dF); /* <<< CASSE */
+        this.addBox(sc, dF + 1.5, 3.1, w * 0.72, 0.30, 3.0, 6, WHITE, rng());
+        /* >>> CASSE */ this.objet('enseigne', sc, dF); /* <<< CASSE */
+        this.addBox(sc, dF + 3.05, 3.42, w * 0.55, 0.95, 0.20, 5, NEON[Math.floor(rng() * NEON.length)], seed);
         /* >>> CASSE */ this.objet(); /* <<< CASSE */
       } else {
-        const n = 2 + Math.floor(rng() * 3);
-        for (let i = 0; i < n; i++) this.addPalm(s + 2 + rng() * (w - 4), -15 - rng() * 9, this.curbH(sc), 7 + rng() * 5, rng() * 6.28, (rng() - 0.5) * 1.6, (rng() - 0.5) * 1.6, 0.85 + rng() * 0.2);
-        this.addBox(sc, dF - 9, 0, w * 0.6, 0.5, 9, 6, [0.20, 0.19, 0.18], rng());
-      }
-      // muret pastel, haies, petit palmier de jardin
-      const gap = 1.4 + rng() * 1.2, wl = w / 2 - gap - 0.4;
-      const terrasse = t < 0.70 && rng() < 0.5;
-      if (terrasse) {
-        // terrasse de café : parasols crème, tables, chaises, clients assis, bacs de verdure aux deux bouts
-        const yc = this.curbH(sc), nt = Math.max(2, Math.floor((w - 3) / 3.6));
-        for (let i = 0; i < nt; i++) {
-          const ts = s + 1.8 + (i + 0.5) * (w - 3.6) / nt, td = -11.55 + (rng() - 0.5) * 0.5;
-          /* >>> CASSE */ this.objet('parasolT', ts, td); /* <<< CASSE */
-          this.addBox(ts, td, yc, 0.06, 2.35, 0.06, 6, [0.10, 0.10, 0.10], 0.2);
-          this.addBox(ts, td, yc + 2.28, 2.9, 0.62, 2.9, 9, [0.78, 0.72, 0.60], 0.35);
-          /* >>> CASSE */ this.objet('table', ts, td); /* <<< CASSE */
-          this.addBox(ts, td, yc, 0.78, 0.74, 0.78, 6, [0.10, 0.085, 0.07], 0.2);
-          for (const sg of [-1, 1]) {
-            /* >>> CASSE */ this.objet('chaise', ts + sg * 0.78, td); /* <<< CASSE */
-            this.addBox(ts + sg * 0.78, td, yc, 0.42, 0.84, 0.42, 6, [0.16, 0.12, 0.09], 0.2);
-            if (rng() < 0.75) this.addPerson(ts + sg * 0.80, td + 0.02, yc, 1.30 + rng() * 0.08, rng(), 0);
-          }
-          const a = this.road.at(ts, this._a);
-          /* >>> CASSE */ this.objet('parasolT', ts, td); /* <<< CASSE */
-          this.addCard(a.x + Math.cos(a.th) * td - this.origin.x, yc + 0.01, a.z - Math.sin(a.th) * td - this.origin.z, 9.0, 2.7, 0.36, 0, a.th);
-        }
-        /* >>> CASSE */ this.objet('bac', s + 0.7, -11.55); /* <<< CASSE */
-        this.addBox(s + 0.7, -11.55, yc, 0.55, 0.95, 2.4, 7, col, rng());
-        /* >>> CASSE */ this.objet('bac', s + w - 0.7, -11.55); /* <<< CASSE */
-        this.addBox(s + w - 0.7, -11.55, yc, 0.55, 0.95, 2.4, 7, col, rng());
-        /* >>> CASSE */ this.objet('auventT', sc, dF); /* <<< CASSE */
-        this.addBox(sc, dF + 0.72, 2.40, w * 0.86, 0.12, 1.5, 8, AWN[Math.floor(rng() * AWN.length)], rng());
-      } else if (wl > 1.5) {
-        /* >>> CASSE */ this.objet('muretJ', sc - gap - wl / 2, -12.95); /* <<< CASSE */
-        this.addBox(sc - gap - wl / 2, -12.95, this.curbH(sc), wl, 0.92, 0.26, 6, pale, rng());
-        /* >>> CASSE */ this.objet('muretJ', sc + gap + wl / 2, -12.95); /* <<< CASSE */
-        this.addBox(sc + gap + wl / 2, -12.95, this.curbH(sc), wl, 0.92, 0.26, 6, pale, rng());
-        /* >>> CASSE */ this.objet('haie', sc - gap - wl / 2, -13.62); /* <<< CASSE */
-        this.addBox(sc - gap - wl / 2, -13.62, this.curbH(sc), wl * (0.5 + rng() * 0.45), 1.15 + rng() * 0.5, 0.95, 7, col, rng());
-        /* >>> CASSE */ this.objet('haie', sc + gap + wl / 2, -13.62); /* <<< CASSE */
-        if (rng() < 0.8) this.addBox(sc + gap + wl * (0.3 + rng() * 0.3), -13.62, this.curbH(sc), wl * 0.45, 1.0 + rng() * 0.7, 0.95, 7, col, rng());
+        // 民国西洋新古典地标（粤海关“大钟楼” / 邮政大楼风格）
+        const floors = 4, H = 14.8, depth = 18;
+        const stone = [0.68, 0.64, 0.57];
+        /* >>> CASSE */ this.objet('immeuble', sc, dF); /* <<< CASSE */
+        this.addBox(sc, dF - depth / 2, 0, w, H, depth, 0, stone, seed, floors, 4);
         /* >>> CASSE */ this.objet(); /* <<< CASSE */
+        // 大门柱廊
+        const nPc = 4 + (w > 21 ? 2 : 0);
+        for (let ic = 0; ic < nPc; ic++) {
+          const px = sc + (ic - (nPc - 1) / 2) * (w * 0.78 / (nPc - 1));
+          /* >>> CASSE */ this.objet('pilier', px, -10.5); /* <<< CASSE */
+          this.addBox(px, -10.5, yc, 0.74, 0.70, 0.74, 6, [0.46, 0.44, 0.41], 0.2);
+          this.addBox(px, -10.5, yc + 0.70, 0.60, 10.6 - yc, 0.60, 6, stone, 0.4);
+        }
+        /* >>> CASSE */ this.objet(); /* <<< CASSE */
+        this.addBox(sc, -12.3, 11.3, w * 0.94, 0.90, 4.2, 6, stone, 0.4);
+        this.addBox(sc, -12.3, H, w * 0.98, 0.55, 4.4, 6, WHITE, 0.5);
+        // 粤海关式中央钟楼穹顶塔
+        const tw = Math.min(5.2, w * 0.34);
+        this.addBox(sc, dF - 2.6, H, tw, 5.4, tw, 6, stone, 0.5);
+        this.addBox(sc, dF - 2.6, H + 5.4, tw * 1.08, 0.45, tw * 1.08, 6, WHITE, 0.5);
+        this.addBox(sc, dF - 2.6 + tw * 0.51, H + 2.8, tw * 0.44, tw * 0.44, 0.14, 5, [0.95, 0.68, 0.24], 0.2);
+        this.addBox(sc, dF - 2.6, H + 5.85, tw * 0.96, 3.6, tw * 0.96, 9, [0.16, 0.36, 0.30], 0.4);
       }
-      /* >>> CASSE */ this.objet(); /* <<< CASSE */
-      if (rng() < 0.5) this.addPalm(s + w + 0.8, -13.4, this.curbH(sc), 5.5 + rng() * 4.5, rng() * 6.28, (rng() - 0.5) * 1.4, (rng() - 0.5) * 1.4, 0.8);
-      s += w + 1.5 + rng() * 4;
+      if (rng() < 0.42) {
+        const rv = rng(), isBanyan = rv >= 0.28;
+        this.addPalm(s + w + 0.8, -13.4, yc, (6.0 + rng() * 4.0) * (isBanyan ? 0.76 : 1.0), rv * 6.283, (rng() - 0.5) * (isBanyan ? 0.25 : 0.5), (rng() - 0.5) * (isBanyan ? 0.25 : 0.5), isBanyan ? 0.85 : 0.8);
+      }
+      s += w + 1.2 + rng() * 3.2;
       if (s > S1 - 11) break;
     }
-    // tours de la deuxième et de la troisième ligne
-    const n2 = 1 + (rng() < 0.65 ? 1 : 0);
+    // 第二、三排城市建筑天际线（90年代茶色玻璃幕墙大厦、白瓷砖宾馆大楼）
+    const n2 = 1 + (rng() < 0.70 ? 1 : 0);
     for (let i = 0; i < n2; i++) {
       const sc = S0 + (i + 0.2 + rng() * 0.6) * CFG.block / n2;
-      const floors = 14 + Math.floor(rng() * 20), style = rng() < 0.5 ? 2 : 3;
+      const floors = 14 + Math.floor(rng() * 19), style = rng() < 0.55 ? 2 : 3;
       const w = 22 + rng() * 14, depth = 20 + rng() * 6, H = floors * (style === 2 ? 3.6 : 3.3) + 2;
       const dC = -38 - rng() * 12 - depth / 2;
       this.addBox(sc, dC, 0, w, H, depth, style, style === 2 ? TOWER[Math.floor(rng() * TOWER.length)] : WHITE, rng(), floors, 0);
       this.addBox(sc, dC, H, w * 0.35, 3.5, depth * 0.4, 6, [0.42, 0.41, 0.39], rng());
+      if (rng() < 0.6) this.addBox(sc, dC + depth * 0.45, H + 0.2, w * 0.55, 2.4, 0.3, 5, i % 2 ? NEON[0] : NEON[1], rng());
     }
-    const n3 = 1 + (rng() < 0.5 ? 1 : 0);
+    const n3 = 1 + (rng() < 0.55 ? 1 : 0);
     for (let i = 0; i < n3; i++) {
       const sc = S0 + rng() * CFG.block;
-      const floors = 18 + Math.floor(rng() * 26), style = rng() < 0.6 ? 2 : 3;
+      const floors = 18 + Math.floor(rng() * 24), style = rng() < 0.6 ? 2 : 3;
       const w = 26 + rng() * 16, depth = 24 + rng() * 8, H = floors * 3.5 + 2;
-      this.addBox(sc, -95 - rng() * 120, 0, w, H, depth, style, style === 2 ? TOWER[Math.floor(rng() * TOWER.length)] : WHITE, rng(), floors, 0);
+      this.addBox(sc, -95 - rng() * 110, 0, w, H, depth, style, style === 2 ? TOWER[Math.floor(rng() * TOWER.length)] : WHITE, rng(), floors, 0);
     }
-    // parcmètres, bornes à incendie, feux aux carrefours
+    // 咪表、消防栓、路边铁马护栏、红绿灯
     for (let s2 = Math.ceil(S0 / 8) * 8; s2 < S1; s2 += 8) {
       const cs = Math.abs(((s2 + 240) % 480 + 480) % 480 - 240);
       if (cs < 11) continue;
@@ -914,7 +993,12 @@ export class World {
       this.addBox(s2 + 2, -8.18, y, 0.07, 1.12, 0.07, 6, [0.07, 0.075, 0.08], 0.3);
       this.addBox(s2 + 2, -8.18, y + 1.12, 0.17, 0.24, 0.13, 6, [0.22, 0.23, 0.24], 0.3);
       /* >>> CASSE */ this.objet('borne', s2 + 5, -8.35); /* <<< CASSE */
-      if (((s2 / 8) % 7 + 7) % 7 === 3) this.addBox(s2 + 5, -8.35, y, 0.26, 0.64, 0.26, 6, [0.42, 0.05, 0.04], 0.3);
+      if (((s2 / 8) % 7 + 7) % 7 === 3) this.addBox(s2 + 5, -8.35, y, 0.26, 0.64, 0.26, 6, [0.48, 0.04, 0.03], 0.3);
+      if (((s2 / 8) % 3 + 3) % 3 === 1) {
+        /* >>> CASSE */ this.objet('barriere', s2 + 4, -7.92); /* <<< CASSE */
+        this.addBox(s2 + 4, -7.92, y, 3.6, 0.92, 0.06, 10, [0.76, 0.76, 0.74], 0.3);
+        this.addBox(s2 + 4, -7.92, y + 0.88, 3.6, 0.07, 0.08, 6, [0.65, 0.20, 0.06], 0.3);
+      }
     }
     /* >>> CASSE */ this.objet(); /* <<< CASSE */
     const crossS = Math.round((S0 + 60) / CFG.cross) * CFG.cross;
@@ -931,27 +1015,28 @@ export class World {
       }
       /* >>> CASSE */ this.objet(); /* <<< CASSE */
     }
-    // abribus vitré tous les 240 m, boîtes aux lettres
+    // 90年代广州公交候车亭（每240米）、中国邮政绿色邮筒
     if (((b % 2) + 2) % 2 === 1) {
       const s2 = S0 + 30, y = this.curbH(s2);
-      /* >>> CASSE */ this.objet('abribus', s2, -9.3); /* <<< CASSE */
-      for (const o of [-1.9, 1.9]) this.addBox(s2 + o, -8.9, y, 0.08, 2.4, 0.08, 6, [0.10, 0.10, 0.11], 0.2);
-      this.addBox(s2, -9.1, y + 2.4, 4.3, 0.10, 1.7, 6, [0.14, 0.15, 0.16], 0.2);
-      this.addBox(s2, -9.75, y + 0.3, 4.0, 2.0, 0.05, 11, [0.3, 0.35, 0.36], 0.2);
-      this.addBox(s2, -9.5, y, 2.6, 0.45, 0.40, 6, WOOD, 0.3);
-      this.addPerson(s2 - 0.6, -9.2, y, 1.7, 0.31 + (b % 7) * 0.09, 0);
-      this.addPerson(s2 + 1.1, -9.0, y, 1.62, 0.77 - (b % 5) * 0.11, 0);
+      /* >>> CASSE */ this.objet('abribus', s2, -8.8); /* <<< CASSE */
+      for (const o of [-2.0, 2.0]) this.addBox(s2 + o, -8.5, y, 0.08, 2.4, 0.08, 6, [0.08, 0.26, 0.14], 0.2);
+      this.addBox(s2, -8.7, y + 2.4, 4.5, 0.12, 1.6, 6, [0.06, 0.28, 0.15], 0.2);
+      this.addBox(s2, -9.25, y + 0.3, 4.2, 2.0, 0.05, 11, [0.3, 0.35, 0.36], 0.2);
+      this.addBox(s2 - 2.1, -8.7, y + 0.4, 0.22, 1.8, 1.1, 5, [0.95, 0.65, 0.18], 0.3);
+      this.addBox(s2, -9.0, y, 2.6, 0.45, 0.40, 6, WOOD, 0.3);
+      this.addPerson(s2 - 0.6, -8.7, y, 1.7, 0.31 + (b % 7) * 0.09, 0);
+      this.addPerson(s2 + 1.1, -8.55, y, 1.62, 0.77 - (b % 5) * 0.11, 0);
     }
     /* >>> CASSE */ this.objet('boiteLettres', S0 + 77, -8.5); /* <<< CASSE */
-    if (((b % 3) + 3) % 3 === 0) this.addBox(S0 + 77, -8.5, this.curbH(S0 + 77), 0.52, 1.15, 0.52, 6, [0.04, 0.10, 0.30], 0.3);
-    // réverbères côté ville
+    if (((b % 3) + 3) % 3 === 0) this.addBox(S0 + 77, -8.5, this.curbH(S0 + 77), 0.52, 1.18, 0.52, 6, [0.02, 0.22, 0.08], 0.3);
+    // 沿江路北侧双臂路灯
     for (let s2 = Math.ceil(S0 / 40) * 40; s2 < S1; s2 += 40) {
       const cs = Math.abs(((s2 + 240) % 480 + 480) % 480 - 240);
       if (cs < 12) continue;
       /* >>> CASSE */ this.objet('lampadaire', s2 + 6, -8.35); /* <<< CASSE */
-      this.addBox(s2 + 6, -8.35, this.curbH(s2), 0.16, 7.6, 0.16, 6, [0.10, 0.11, 0.11], 0.3);
-      this.addBox(s2 + 6, -7.45, this.curbH(s2) + 7.5, 0.12, 0.12, 2.0, 6, [0.10, 0.11, 0.11], 0.3);
-      this.addBox(s2 + 6, -6.55, this.curbH(s2) + 7.38, 0.34, 0.12, 0.60, 6, [0.55, 0.54, 0.50], 0.3);
+      this.addBox(s2 + 6, -8.35, this.curbH(s2), 0.16, 7.6, 0.16, 6, [0.08, 0.09, 0.09], 0.3);
+      this.addBox(s2 + 6, -7.45, this.curbH(s2) + 7.5, 0.12, 0.12, 2.0, 6, [0.08, 0.09, 0.09], 0.3);
+      this.addBox(s2 + 6, -6.55, this.curbH(s2) + 7.38, 0.34, 0.14, 0.60, 5, [0.85, 0.68, 0.38], 0.3);
     }
     /* >>> CASSE */ this.objet(); /* <<< CASSE */
   }
@@ -959,127 +1044,104 @@ export class World {
   genRight(b) {
     const rng = mulberry32(b * 7127 + 5);
     const S0 = b * CFG.block;
-    // bancs et corbeilles sur la promenade
-    for (let i = 0; i < 3; i++) {
-      const s = S0 + 12 + i * 40 + rng() * 10;
-      /* >>> CASSE */ this.objet('banc', s, 18.45); /* <<< CASSE */
-      this.addBox(s, 18.35, 0.16, 1.9, 0.46, 0.50, 6, WOOD, rng());
-      this.addBox(s, 18.62, 0.16, 1.9, 0.92, 0.08, 6, WOOD, rng());
-      /* >>> CASSE */ this.objet('corbeille', s + 2.2, 18.4); /* <<< CASSE */
-      if (rng() < 0.6) this.addBox(s + 2.2, 18.4, 0.16, 0.5, 0.85, 0.5, 6, [0.10, 0.16, 0.14], rng());
-    }
-    // poste de secours pastel, une fois par bloc pair
-    if (((b % 2) + 2) % 2 === 0) {
-      const s = S0 + 60 + rng() * 20, d = 44 + rng() * 6, y = beachY(d);
-      const col = PASTEL[Math.floor(rng() * PASTEL.length)];
-      /* >>> CASSE */ this.objet('poste', s, d); /* <<< CASSE */
-      for (const [ds, dd] of [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]]) this.addBox(s + ds, d + dd, y, 0.16, 1.7, 0.16, 6, WOOD, 0.2);
-      this.addBox(s, d, y + 1.7, 3.2, 0.14, 3.2, 6, WHITE, 0.4);
-      this.addBox(s, d, y + 1.84, 2.5, 2.0, 2.5, 6, col, 0.6);
-      this.addBox(s, d, y + 3.84, 3.3, 0.16, 3.3, 6, WHITE, 0.5);
-      this.addBox(s, d - 2.6, y + 0.85, 1.0, 0.10, 2.4, 6, WOOD, 0.1);
-    }
-    // parasols, transats, serviettes
-    const n = 13 + Math.floor(rng() * 9);
-    for (let i = 0; i < n; i++) {
-      const s = S0 + rng() * CFG.block, d = 26 + rng() * 38, y = beachY(d);
-      const uc = UMB[Math.floor(rng() * UMB.length)];
-      /* >>> CASSE */ this.objet('parasol', s, d); /* <<< CASSE */
-      this.addBox(s, d, y, 0.05, 2.0, 0.05, 6, [0.5, 0.5, 0.5], 0.1);
-      this.addBox(s, d, y + 1.95, 2.4, 0.55, 2.4, 9, uc, rng());
-      /* >>> CASSE */ this.objet('transat', s - 0.7, d + 0.5); /* <<< CASSE */
-      this.addBox(s - 0.7, d + 0.5, y + 0.02, 0.62, 0.30, 1.9, 6, WHITE, rng());
-      /* >>> CASSE */ this.objet('transat', s + 0.7, d + 0.5); /* <<< CASSE */
-      if (rng() < 0.7) this.addBox(s + 0.7, d + 0.5, y + 0.02, 0.62, 0.30, 1.9, 6, WHITE, rng());
-      /* >>> CASSE */ this.objet('serviette', s, d + 3); /* <<< CASSE */
-      if (rng() < 0.6) this.addBox(s + (rng() - 0.5) * 5, d + 2.5 + rng() * 2, y + 0.01, 0.9, 0.03, 1.8, 8, UMB[Math.floor(rng() * UMB.length)], rng());
-      const a = this.road.at(s, this._a);
-      /* >>> CASSE */ this.objet('parasol', s, d); /* <<< CASSE */
-      this.addCard(a.x + Math.cos(a.th) * d - this.origin.x, y + 0.02, a.z - Math.sin(a.th) * d - this.origin.z, 9.0, 2.2, 0.34, 0, a.th);
-    }
-    /* >>> CASSE */ this.objet(); /* <<< CASSE */
-    // muret entre la promenade et le sable, avec un passage tous les 60 m
+    const hasFerry = ((b % 3) + 3) % 3 === 1 && jctDist(S0 + 54) > 30;
+    const hasGrand = ((b % 10) + 10) % 10 === 4;
+    // 沿江长堤可撞毁花岗岩麻石栏杆（d = 19.36）
     for (let i = 0; i < 10; i++) {
-      if (i % 5 === 2) continue;
-      this.addBox(S0 + i * 12 + 6, 19.42, -0.20, 11.7, 0.74, 0.32, 6, [0.62, 0.57, 0.51], 0.3 + i * 0.05);
+      const sSeg = S0 + i * 12 + 6;
+      if (jctDist(sSeg) < 13) continue;
+      if (hasFerry && Math.abs(sSeg - (S0 + 54)) < 7) continue;
+      if (hasGrand && Math.abs(sSeg - (S0 + 60)) < 7) continue;
+      /* >>> CASSE */ this.objet('rembarde', sSeg, 19.36); /* <<< CASSE */
+      this.addBox(sSeg, 19.36, 0.16, 11.6, 0.22, 0.34, 6, [0.48, 0.46, 0.43], 0.3 + i * 0.05);
+      this.addBox(sSeg, 19.36, 0.38, 11.4, 0.68, 0.18, 10, [0.56, 0.54, 0.50], 0.4);
+      this.addBox(sSeg, 19.36, 1.06, 11.6, 0.12, 0.32, 6, [0.58, 0.56, 0.52], 0.4);
+      this.addBox(sSeg - 5.75, 19.36, 0.16, 0.38, 1.14, 0.38, 6, [0.52, 0.50, 0.47], 0.3);
+      this.addBox(sSeg, 19.36, 0.16, 0.36, 1.10, 0.36, 6, [0.52, 0.50, 0.47], 0.3);
     }
-    // lampadaires bas côté mer
-    for (let i = 0; i < 5; i++) {
-      const s = S0 + i * 24 + 9;
-      /* >>> CASSE */ this.objet('lampe', s, 18.95); /* <<< CASSE */
-      this.addBox(s, 18.95, 0.16, 0.10, 3.5, 0.10, 6, [0.08, 0.085, 0.09], 0.3);
-      this.addBox(s, 18.95, 3.62, 0.36, 0.36, 0.36, 6, [0.78, 0.76, 0.70], 0.3);
+    // 沿江路标志性五球铸铁玉兰华灯（6盏/街区）
+    for (let i = 0; i < 6; i++) {
+      const s = S0 + i * 20 + 10;
+      if (jctDist(s) < 13) continue;
+      /* >>> CASSE */ this.objet('lampe', s, 18.70); /* <<< CASSE */
+      this.addBox(s, 18.70, 0.16, 0.36, 0.55, 0.36, 6, [0.06, 0.07, 0.065], 0.3);
+      this.addBox(s, 18.70, 0.71, 0.14, 3.85, 0.14, 6, [0.06, 0.07, 0.065], 0.3);
+      this.addBox(s, 18.70, 3.92, 0.90, 0.08, 0.90, 6, [0.06, 0.07, 0.065], 0.3);
+      this.addBox(s, 18.70, 4.55, 0.36, 0.40, 0.36, 5, [0.92, 0.76, 0.46], 0.3);
+      for (const [os, od] of [[-0.44, 0], [0.44, 0], [0, -0.44], [0, 0.44]]) {
+        this.addBox(s + os, 18.70 + od, 4.00, 0.28, 0.32, 0.28, 5, [0.90, 0.72, 0.42], 0.3);
+      }
     }
-    // kiosque pastel à auvent rayé, un bloc sur deux
+    // 长堤麻石长凳与果皮箱
+    for (let i = 0; i < 3; i++) {
+      const s = S0 + 14 + i * 38 + rng() * 8;
+      if (jctDist(s) < 13) continue;
+      /* >>> CASSE */ this.objet('banc', s, 17.85); /* <<< CASSE */
+      this.addBox(s, 17.85, 0.16, 1.9, 0.44, 0.50, 6, [0.54, 0.52, 0.49], rng());
+      this.addBox(s, 18.08, 0.16, 1.9, 0.88, 0.08, 6, [0.50, 0.48, 0.45], rng());
+      /* >>> CASSE */ this.objet('corbeille', s + 2.2, 17.85); /* <<< CASSE */
+      if (rng() < 0.7) this.addBox(s + 2.2, 17.85, 0.16, 0.48, 0.86, 0.48, 6, [0.05, 0.24, 0.12], rng());
+    }
+    // 报刊冷饮士多亭（奇数街区）
     /* >>> CASSE */ this.objet(); /* <<< CASSE */
     if (((b % 2) + 2) % 2 === 1) {
       const k = Math.round((S0 + 60) / CFG.palmB.sp), s = k * CFG.palmB.sp + CFG.palmB.sp / 2;
-      const col = PASTEL[Math.floor(rng() * PASTEL.length)], ac = AWN[Math.floor(rng() * AWN.length)];
-      /* >>> CASSE */ this.objet('kiosque', s, 17.3); /* <<< CASSE */
-      this.addBox(s, 17.3, 0.16, 3.4, 2.5, 2.4, 6, col, 0.6);
-      this.addBox(s, 17.3, 2.66, 3.9, 0.16, 2.9, 6, WHITE, 0.5);
-      this.addBox(s, 15.55, 2.18, 3.6, 0.10, 1.3, 8, ac, 0.4);
-      this.addBox(s, 16.02, 1.02, 3.0, 0.08, 0.5, 6, WOOD, 0.4);
-      this.addBox(s, 16.12, 1.25, 2.6, 1.0, 0.06, 6, [0.05, 0.05, 0.055], 0.4);
-    }
-    // râtelier de planches de surf au pied de la promenade
-    if (rng() < 0.75) {
-      const s = S0 + 18 + rng() * 80;
-      /* >>> CASSE */ this.objet('planches', s, 21.5); /* <<< CASSE */
-      this.addBox(s, 21.4, -0.24, 4.4, 1.05, 0.08, 6, WOOD, 0.3);
-      for (let i = 0; i < 6; i++) this.addBox(s - 1.85 + i * 0.74, 21.7, -0.26, 0.52, 2.15, 0.07, 6, UMB[(i + ((b % 6) + 6)) % 6], 0.3 + i * 0.1);
-    }
-    // mâts à fanion
-    for (let i = 0; i < 2; i++) {
-      const s = S0 + 28 + i * 62 + rng() * 6, d = 22.5 + rng() * 2, y = beachY(d);
-      /* >>> CASSE */ this.objet('mat', s, d); /* <<< CASSE */
-      this.addBox(s, d, y, 0.07, 5.6, 0.07, 6, [0.72, 0.72, 0.70], 0.2);
-      this.addBox(s - 0.55, d, y + 4.75, 1.05, 0.62, 0.03, 6, UMB[Math.floor(rng() * UMB.length)], 0.5);
-    }
-    /* >>> CASSE */ this.objet(); /* <<< CASSE */
-    // cerfs-volants au-dessus de la plage
-    if (rng() < 0.65) {
-      const nk = 1 + Math.floor(rng() * 3);
-      for (let i = 0; i < nk; i++) {
-        const s = S0 + rng() * CFG.block, d = 38 + rng() * 55, h = 16 + rng() * 24, kc = UMB[Math.floor(rng() * UMB.length)];
-        this.addBox(s, d, h, 0.04, 1.5, 1.3, 6, kc, 0.5);
-        for (let j = 1; j < 6; j++) this.addBox(s - j * 0.45, d - j * 0.30, h - j * 0.70, 0.04, 0.20, 0.20, 6, kc, 0.5);
+      if (jctDist(s) > 15) {
+        const ac = AWN[Math.floor(rng() * AWN.length)];
+        /* >>> CASSE */ this.objet('kiosque', s, 16.8); /* <<< CASSE */
+        this.addBox(s, 16.8, 0.16, 3.4, 2.45, 2.3, 6, [0.10, 0.34, 0.20], 0.6);
+        this.addBox(s, 16.8, 2.61, 3.9, 0.28, 2.8, 9, [0.08, 0.30, 0.18], 0.5);
+        this.addBox(s, 15.15, 2.15, 3.4, 0.10, 1.2, 8, ac, 0.4);
+        this.addBox(s, 15.65, 2.50, 2.4, 0.52, 0.14, 5, NEON[0], 0.4);
+        this.addBox(s, 15.62, 1.02, 3.0, 0.08, 0.48, 6, WOOD, 0.4);
       }
     }
-    // terrain de volley
-    if (((b % 3) + 3) % 3 === 1) {
-      const s = S0 + 34 + rng() * 40, d = 36 + rng() * 6, y = beachY(d);
-      /* >>> CASSE */ this.objet('volley', s, d); /* <<< CASSE */
-      for (const o of [-4.6, 4.6]) this.addBox(s + o, d, y, 0.10, 2.5, 0.10, 6, [0.70, 0.70, 0.68], 0.2);
-      this.addBox(s, d, y + 1.45, 9.2, 1.0, 0.03, 10, [0.80, 0.80, 0.78], 0.5);
-      /* >>> CASSE */ this.objet(); /* <<< CASSE */
-      for (let i = 0; i < 4; i++) this.addPerson(s + (i < 2 ? -2.6 : 2.6) + rng(), d + (i % 2 ? 2.2 : -2.2), y, 1.62 + rng() * 0.25, rng(), 0);
-    }
-    // catamarans posés sur le sable
-    if (rng() < 0.55) {
-      const s = S0 + rng() * CFG.block, d = 61 + rng() * 5, y = beachY(d), sc = UMB[Math.floor(rng() * UMB.length)];
-      /* >>> CASSE */ this.objet('catamaran', s, d); /* <<< CASSE */
-      for (const o of [-1.0, 1.0]) this.addBox(s, d + o, y, 5.4, 0.48, 0.42, 6, WHITE, 0.4);
-      this.addBox(s, d, y + 0.48, 2.2, 0.06, 2.4, 6, [0.10, 0.10, 0.12], 0.4);
-      this.addBox(s + 0.6, d, y + 0.5, 0.09, 7.6, 0.09, 6, [0.70, 0.70, 0.70], 0.4);
-      this.addBox(s - 0.9, d, y + 1.3, 2.9, 6.0, 0.10, 9, sc, 0.4);
-    }
-    // bar de plage à toit de paille, un bloc sur deux
-    /* >>> CASSE */ this.objet(); /* <<< CASSE */
-    if (((b % 2) + 2) % 2 === 0) {
-      const s = S0 + 96 + rng() * 14, d = 27.5, y = beachY(d);
-      /* >>> CASSE */ this.objet('bar', s, d); /* <<< CASSE */
-      for (const [a1, a2] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) this.addBox(s + a1, d + a2, y, 0.16, 2.5, 0.16, 6, WOOD, 0.2);
-      this.addBox(s, d, y + 2.45, 6.0, 1.9, 6.0, 9, [0.50, 0.40, 0.22], 0.7);
-      this.addBox(s, d, y, 3.4, 1.05, 3.4, 6, WOOD, 0.5);
-      this.addBox(s, d, y + 1.05, 3.8, 0.08, 3.8, 6, [0.20, 0.14, 0.09], 0.5);
-      for (let i = 0; i < 3; i++) this.addPerson(s - 2.4 + i * 1.2, d - 2.4, y, 1.6 + rng() * 0.25, rng(), 0);
-      for (let i = 0; i < 6; i++) this.addBox(s - 2.6 + i * 1.04, d - 3.0, y + 2.35 - 0.25 * Math.sin(Math.PI * i / 5), 0.10, 0.12, 0.10, 5, [0.46, 0.30, 0.12], 0.5);
+    // 长堤单车停放排
+    if (rng() < 0.7) {
+      const s = S0 + 24 + rng() * 68;
+      if (jctDist(s) > 14) {
+        /* >>> CASSE */ this.objet('velos', s, 10.7); /* <<< CASSE */
+        for (let i = 0; i < 5; i++) {
+          this.addBox(s - 1.4 + i * 0.7, 10.7, 0.16, 0.14, 0.76, 1.55, 10, [0.04, 0.06, 0.05], 0.3);
+          this.addBox(s - 1.4 + i * 0.7, 10.2, 0.92, 0.46, 0.06, 0.12, 6, [0.55, 0.55, 0.56], 0.3);
+        }
+      }
     }
     /* >>> CASSE */ this.objet(); /* <<< CASSE */
-    // >>> CARREFOUR jetée carrossable dans l'axe de la rue : tablier, pilotis, garde-corps, lampadaires, pavillon au bout
+    // 珠江轮渡码头（每3个街区一座）
+    if (hasFerry) {
+      const s = S0 + 54;
+      this.addBox(s, 27.0, -0.35, 8.0, 0.51, 15.0, 6, [0.36, 0.35, 0.33], 0.4);
+      for (const o of [-3.4, 3.4]) for (const d of [22, 32]) this.addBox(s + o, d, -3.2, 0.38, 2.9, 0.38, 6, [0.22, 0.21, 0.20], 0.3);
+      for (const o of [-3.7, 3.7]) this.addBox(s + o, 31.2, 0.16, 0.24, 2.8, 6.4, 6, WHITE, 0.4);
+      this.addBox(s, 31.2, 2.96, 8.4, 1.35, 7.2, 9, [0.08, 0.34, 0.20], 0.5);
+      this.addBox(s, 27.9, 2.45, 4.2, 0.55, 0.16, 5, NEON[0], 0.4);
+      for (let i = 0; i < 4; i++) this.addPerson(s - 2.1 + i * 1.4, 29.5 + rng() * 3, 0.16, 1.60 + rng() * 0.25, rng(), 0);
+    }
+    // 珠江江面船只：双层客轮 / 夜游画舫 & 运砂驳船
+    const sShip = S0 + 25 + rng() * 70;
+    if (jctDist(sShip) > 28) {
+      if (b % 2 === 0) {
+        const d = 44 + rng() * 42;
+        this.addBox(sShip, d, -1.92, 21.0, 1.25, 5.4, 6, WHITE, 0.4);
+        this.addBox(sShip, d, -0.95, 21.3, 0.35, 5.55, 6, [0.58, 0.06, 0.05], 0.4);
+        this.addBox(sShip, d, -0.67, 14.5, 1.9, 4.4, 6, WHITE, 0.4);
+        this.addBox(sShip, d, -0.15, 13.0, 0.95, 4.48, 5, [0.85, 0.62, 0.26], 0.4);
+        this.addBox(sShip, d, 1.23, 12.0, 1.6, 4.0, 6, WHITE, 0.4);
+        this.addBox(sShip, d, 1.65, 10.6, 0.78, 4.08, 5, [0.85, 0.62, 0.26], 0.4);
+        this.addBox(sShip, d, 2.83, 13.4, 0.85, 4.6, 9, [0.08, 0.34, 0.20], 0.5);
+        this.addBox(sShip - 4.5, d, 3.2, 1.0, 1.6, 1.0, 6, [0.65, 0.10, 0.06], 0.3);
+      } else {
+        const d = 88 + rng() * 82;
+        this.addBox(sShip, d, -1.92, 22.0, 1.05, 5.0, 6, [0.16, 0.14, 0.13], 0.4);
+        this.addBox(sShip + 1.5, d, -0.87, 13.0, 1.55, 3.8, 9, [0.42, 0.34, 0.22], 0.5);
+        this.addBox(sShip - 7.8, d, -0.87, 3.4, 2.4, 3.4, 6, WHITE, 0.4);
+        this.addBox(sShip - 7.8, d, 0.65, 3.48, 0.75, 3.48, 5, [0.85, 0.62, 0.26], 0.4);
+      }
+    }
+    // >>> CARREFOUR 海珠桥式灰黑钢桁架跨江大桥（每 960m 十字路口可驶入）
     if (((b % 8) + 8) % 8 === 0 && b >= 8) {
-      const s = S0, L = 124, d0 = 19.2, dm = d0 + L / 2, gris = [0.105, 0.100, 0.096];
+      const s = S0, L = 124, d0 = 19.2, dm = d0 + L / 2, gris = [0.105, 0.100, 0.096], steel = [0.095, 0.10, 0.11];
       this._jetee = true;
       this.addBox(s, dm, -0.42, 10.6, 0.42, L, 6, gris, 0.35);
       for (const o of [-5.15, 5.15]) {
@@ -1087,16 +1149,24 @@ export class World {
         this.addBox(s + o, dm, 0.14, 0.05, 0.95, L, 10, [0.78, 0.77, 0.73], 0.5);
       }
       for (let i = 0; i < 9; i++) for (const o of [-4.5, 4.5]) this.addBox(s + o, 30 + i * 14, -3.6, 0.42, 3.2, 0.42, 6, [0.22, 0.20, 0.18], 0.3);
+      // 灰黑钢桁架门架与拱顶横梁
+      for (let i = 0; i <= 8; i++) {
+        const d = d0 + i * (L / 8), t = Math.sin(Math.PI * i / 8), th = 6.2 + 3.2 * t;
+        for (const o of [-5.25, 5.25]) this.addBox(s + o, d, 0.0, 0.38, th, 0.38, 6, steel, 0.3);
+        this.addBox(s, d, th - 0.4, 10.9, 0.45, 0.42, 6, steel, 0.3);
+        if (i < 8) {
+          const dn = d0 + (i + 0.5) * (L / 8), tn = Math.sin(Math.PI * (i + 0.5) / 8), thn = 6.2 + 3.2 * tn;
+          for (const o of [-5.25, 5.25]) this.addBox(s + o, dn, thn - 0.35, 0.34, 0.34, L / 8, 6, steel, 0.3);
+        }
+      }
       for (let i = 0; i < 6; i++) {
         const o = i % 2 ? -4.85 : 4.85, d = 30 + i * 20;
         /* >>> CASSE */ this.objet('lampe', s + o, d); /* <<< CASSE */
-        this.addBox(s + o, d, 0.14, 0.10, 4.4, 0.10, 6, [0.08, 0.085, 0.09], 0.3);
-        this.addBox(s + o * 0.94, d, 4.5, 0.34, 0.30, 0.34, 5, [0.60, 0.44, 0.20], 0.3);
+        this.addBox(s + o, d, 0.14, 0.10, 4.4, 0.10, 6, steel, 0.3);
+        this.addBox(s + o * 0.94, d, 4.5, 0.34, 0.30, 0.34, 5, [0.90, 0.72, 0.40], 0.3);
       }
       /* >>> CASSE */ this.objet(); /* <<< CASSE */
-      // ligne médiane
       for (let i = 0; i < 20; i++) this.addBox(s, 24 + i * 6, 0.0, 0.12, 0.012, 2.6, 6, [0.50, 0.49, 0.46], 0.4);
-      // plate-forme du bout et pavillon
       const de = d0 + L + 11;
       this.addBox(s, de, -0.42, 30, 0.42, 22, 6, gris, 0.35);
       for (const [o, q] of [[-13, -9], [13, -9], [-13, 9], [13, 9], [0, 9]]) this.addBox(s + o, de + q, -3.8, 0.5, 3.4, 0.5, 6, [0.22, 0.20, 0.18], 0.3);
@@ -1104,30 +1174,37 @@ export class World {
       this.addBox(s, de + 10.9, 0.0, 30, 1.0, 0.05, 10, [0.78, 0.77, 0.73], 0.5);
       for (const o of [-10.2, 10.2]) this.addBox(s + o, de - 10.9, 0.0, 9.4, 1.0, 0.05, 10, [0.78, 0.77, 0.73], 0.5);
       this.addBox(s, de + 5.5, 0.0, 12, 3.4, 7, 6, WHITE, 0.6);
-      this.addBox(s, de + 5.5, 3.4, 14, 1.9, 9, 9, AWN[((b % 5) + 5) % 5], 0.5);
+      this.addBox(s, de + 5.5, 3.4, 14, 1.9, 9, 9, [0.08, 0.34, 0.20], 0.5);
       this.addBox(s, de + 1.9, 2.5, 12.4, 0.10, 1.6, 8, AWN[((b % 4) + 4) % 4], 0.4);
       for (let i = 0; i < 4; i++) this.addPerson(s - 9 + i * 6 + rng() * 2, de - 6 + rng() * 3, 0.0, 1.6 + rng() * 0.25, rng(), 0);
       this._jetee = false;
     }
     // <<< CARREFOUR
-    // jetée sur pilotis, tous les 1200 m
-    if (((b % 10) + 10) % 10 === 4) {
+    // 天字码头式重檐绿琉璃瓦江心大码头（每 1200 m，可驶入）
+    if (hasGrand) {
       const s = S0 + 60;
-      this.addBox(s, 24.6, -0.30, 5.0, 0.30, 11.2, 6, WOOD, 0.4);
-      this.addBox(s, 105, -0.30, 5.0, 0.30, 150, 6, WOOD, 0.4);
-      for (let i = 0; i < 9; i++) for (const o of [-2.1, 2.1]) this.addBox(s + o, 40 + i * 17, -3.2, 0.32, 2.9, 0.32, 6, [0.20, 0.17, 0.14], 0.3);
-      for (const o of [-2.46, 2.46]) this.addBox(s + o, 105, 0.0, 0.05, 1.0, 150, 10, [0.75, 0.74, 0.70], 0.5);
-      this.addBox(s, 171, 0.0, 9.0, 3.2, 12.0, 6, WHITE, 0.6);
-      this.addBox(s, 171, 3.2, 11.0, 2.2, 14.0, 9, AWN[((b % 5) + 5) % 5], 0.5);
-      for (let i = 0; i < 12; i++) this.addBox(s - 2.35, 34 + i * 12, 1.0, 0.10, 0.12, 0.10, 5, [0.46, 0.30, 0.12], 0.5);
-      for (let i = 0; i < 9; i++) this.addPerson(s + (rng() - 0.5) * 3.4, 34 + rng() * 120, 0.0, 1.58 + rng() * 0.3, rng(), 0);
+      this.addBox(s, 35.8, -0.35, 9.0, 0.51, 32.5, 6, [0.36, 0.35, 0.33], 0.4);
+      for (let i = 0; i < 4; i++) for (const o of [-3.9, 3.9]) this.addBox(s + o, 24 + i * 8, -3.2, 0.42, 3.0, 0.42, 6, [0.22, 0.20, 0.18], 0.3);
+      for (const o of [-4.45, 4.45]) this.addBox(s + o, 35.8, 0.16, 0.05, 1.0, 32.5, 10, [0.75, 0.74, 0.70], 0.5);
+      for (const o of [-3.6, 3.6]) for (const d of [42.5, 49.5]) this.addBox(s + o, d, 0.16, 0.34, 3.4, 0.34, 6, [0.58, 0.08, 0.06], 0.3);
+      this.addBox(s, 46.0, 3.56, 10.6, 1.7, 10.6, 9, [0.06, 0.32, 0.18], 0.5);
+      this.addBox(s, 46.0, 4.86, 7.6, 1.6, 7.6, 9, [0.06, 0.32, 0.18], 0.5);
+      this.addBox(s, 41.2, 2.85, 4.8, 0.65, 0.18, 5, NEON[1], 0.4);
+      for (let i = 0; i < 5; i++) this.addPerson(s + (rng() - 0.5) * 6.0, 26 + rng() * 20, 0.16, 1.58 + rng() * 0.3, rng(), 0);
     }
-    // voiliers au large
-    if (rng() < 0.45) {
-      const s = S0 + rng() * CFG.block, d = 240 + rng() * 620;
-      this.addBox(s, d, -1.95, 7.0, 1.1, 2.3, 6, WHITE, 0.4);
-      this.addBox(s + 0.6, d, -0.9, 3.8, 10.5, 0.22, 9, WHITE, 0.4);
-      this.addBox(s - 2.2, d, -0.9, 2.4, 7.5, 0.20, 9, [0.75, 0.72, 0.66], 0.4);
+    // 珠江南岸（海珠区/河南滨江路）防洪堤与90年代对岸楼群剪影（d = 285 .. 450 m）
+    this.addBox(S0 + 60, 285, -1.95, 121, 3.0, 8, 6, [0.28, 0.27, 0.26], 0.3);
+    const nOpp = 3 + Math.floor(rng() * 3);
+    for (let i = 0; i < nOpp; i++) {
+      const sc = S0 + (i + 0.5) * (CFG.block / nOpp) + (rng() - 0.5) * 8;
+      const w = 18 + rng() * 18, depth = 18 + rng() * 10, d = 304 + rng() * 135;
+      const st = rng() < 0.22 ? 0 : rng() < 0.55 ? 1 : rng() < 0.8 ? 3 : 2;
+      const fl = st === 0 ? 3 + Math.floor(rng() * 3) : 9 + Math.floor(rng() * 16);
+      const H = fl * 3.3 + 2;
+      const col = st === 0 ? [0.46, 0.22, 0.16] : st === 2 ? TOWER[Math.floor(rng() * TOWER.length)] : PASTEL[Math.floor(rng() * PASTEL.length)];
+      this.addBox(sc, d, 0, w, H, depth, st, col, rng(), fl, 0);
+      if (st === 0 && rng() < 0.65) this.addBox(sc + w * 0.3, d + 2, H, 1.4, 14 + rng() * 8, 1.4, 6, [0.36, 0.20, 0.16], 0.4);
+      else if (rng() < 0.4) this.addBox(sc, d - depth * 0.48, H + 0.2, w * 0.5, 1.8, 0.3, 5, i % 2 ? NEON[0] : NEON[1], rng());
     }
   }
 
@@ -1138,30 +1215,25 @@ export class World {
     const g0 = Math.floor(this.sStart / G), g1 = Math.floor(this.sEnd / G);
     for (let g = g0; g <= g1; g++) {
       const rng = mulberry32(g * 331 + 7);
-      for (let i = 0; i < 430; i++) {
+      for (let i = 0; i < 560; i++) {
         const u0 = rng() * G, zone = rng(), seed = rng(), h = 1.56 + rng() * 0.34;
-        const sp = (1.05 + rng() * 0.6) * (rng() < 0.5 ? 1 : -1) * (rng() < 0.12 ? 2.4 : 1);   // quelques coureurs
+        const sp = (1.05 + rng() * 0.6) * (rng() < 0.5 ? 1 : -1) * (rng() < 0.12 ? 2.4 : 1);
         const lat = rng();
         const s = g * G + (((u0 + sp * time) % G) + G) % G;
         if (s < this.sStart + 2 || s > this.sEnd - 2) continue;
         const duo = seed > 0.55;
-        if (zone < 0.34) {
-          const dd = -(8.5 + lat * 1.5), k = g * 8192 + i * 4;
+        if (zone < 0.44) {
+          // 骑楼廊下人行道（避开 -9.25 骑楼柱与 -14.2 墙面）
+          const dd = -(9.7 + lat * 3.1), k = g * 8192 + i * 4;
           this.addPieton(k, s, dd, this.curbH(s), h, seed, sp);
           if (duo) this.addPieton(k + 1, s + 0.2, dd - 0.62, this.curbH(s), 1.56 + seed * 0.3, seed * 0.77 + 0.11, sp);
         } else {
-          const dd = 11.2 + lat * 4.0, k = g * 8192 + i * 4;
+          // 沿江长堤亲水步道
+          const dd = 10.4 + lat * 7.6, k = g * 8192 + i * 4;
           this.addPieton(k, s, dd, this.sol(s, dd), h, seed, sp);
           if (duo) this.addPieton(k + 1, s - 0.15, dd + 0.64, this.sol(s, dd + 0.64), 1.56 + seed * 0.3, seed * 0.77 + 0.11, sp);
           if (seed > 0.86) this.addPieton(k + 2, s + 0.3, dd + 1.25, this.sol(s, dd + 1.25), 1.30 + seed * 0.3, seed * 0.53 + 0.2, sp);
         }
-      }
-      // gens sur la plage, immobiles
-      for (let i = 0; i < 620; i++) {
-        const s = g * G + rng() * G, d = 24 + rng() * 44, seed = rng(), h = 1.5 + rng() * 0.36;
-        const walk = rng() < 0.18 ? (rng() < 0.5 ? 0.9 : -0.9) : 0;
-        if (s < this.sStart + 2 || s > this.sEnd - 2) continue;
-        this.addPieton(g * 8192 + 4096 + i, s, walk ? 66 + (d - 24) * 0.1 : d, beachY(walk ? 66 + (d - 24) * 0.1 : d), h, seed, walk);
       }
     }
     /* >>> CASSE les personnes posées par le décor, à chaque reconstruction */ if (this.casse) this.casse.occupants(); this._gp = false; /* <<< CASSE */
@@ -1178,21 +1250,33 @@ export class World {
       if (this.crash && this.crash.parkedGone.has(k)) continue;
       // <<< CRASH
       if (Math.abs(((s + 240) % 480 + 480) % 480 - 240) < 13) continue;
-      out.push({ s, d: -6.40 + (hashN(k * 1.3) - 0.5) * 0.18, paint: Math.floor(hashN(k * 7.7) * CAR_PAINTS.length), shape: Math.floor(hashN(k * 5.1) * 4) });
+      const c0 = pickCar(hashN(k * 5.1), hashN(k * 7.7));
+      out.push({ s, d: -6.40 + (hashN(k * 1.3) - 0.5) * 0.18, paint: c0.paint, shape: c0.shape });
     }
     return out;
+  }
+
+  // 只读注入车辆运行时配置（ADR-0003 零循环依赖）
+  applyVehicleConfig(cfg) {
+    this.vehCfg = cfg || null;
+    this.vmax = (cfg && cfg.vmaxMs) ? cfg.vmaxMs : 44;
   }
 
   // --- voiture du joueur ---
   step(dt, input) {
     const p = this.p, a = this.road.at(p.s, this._a);
+    const safeDt = Math.max(dt, 1e-4);
     // >>> CRASH voiture en perdition : c'est le module crash qui la déplace
     if (this.crash && this.crash.playerDyn) { this.stepTraffic(dt); this.stepCross(dt); this.stepRagdolls(dt); return; }
     // <<< CRASH
-    const cruise = this.cruise || 21, vmax = 72;
+    const cfg = this.vehCfg;
+    const cruise = this.cruise || 21;
+    const vmax = this.vmax = (cfg && cfg.vmaxMs) ? cfg.vmaxMs : 44;
+    const accelMult = (cfg && cfg.accelMult) ? cfg.accelMult : 1.0;
+    const handlingMult = (cfg && cfg.handlingMult) ? cfg.handlingMult : 1.0;
     let acc;
-    if (input.brake > 0) acc = -30 * input.brake;
-    else if (input.gas > 0) acc = 17 * (1 - Math.pow(p.v / vmax, 2.2)) * input.gas;
+    if (input.brake > 0) acc = -30 * (0.9 + 0.1 * handlingMult) * input.brake;
+    else if (input.gas > 0) acc = 15.5 * accelMult * (1 - Math.pow(Math.min(p.v, vmax) / vmax, 2.1)) * input.gas;
     else acc = clamp((cruise - p.v) * 0.55, -3.5, 3.0);
     const v0 = p.v;
     p.v = Math.max(0, p.v + acc * dt);
@@ -1222,14 +1306,14 @@ export class World {
     if (libre) { bloqueG = -1e6; bloqueD = 1e6; }
     // <<< CASSE
     p.acc += (acc - p.acc) * (1 - Math.exp(-dt * 6));
-    const ralentit = (p.v - v0) / dt < -3.0;
+    const ralentit = (p.v - v0) / safeDt < -3.0;
     p.brake += ((input.brake > 0 || ralentit ? 1 : 0) - p.brake) * (1 - Math.exp(-dt * 14));
-    p.steer += (input.steer - p.steer) * (1 - Math.exp(-dt * 7));
+    p.steer += (input.steer - p.steer) * (1 - Math.exp(-dt * (7.2 * Math.sqrt(handlingMult))));
     // >>> AGILITÉ en mode crash, la voiture change de file bien plus vite (on se sentait « bloqué dans certaines lignes »)
     const vif = this.crash && this.crash.on;
-    const latMax = vif ? Math.min(9.0, 1.6 + p.v * 0.22) : Math.min(5.2, 1.2 + p.v * 0.16);
+    const latMax = (vif ? Math.min(9.4, 1.8 + p.v * 0.24) : Math.min(5.4, 1.3 + p.v * 0.16)) * handlingMult;
     // <<< AGILITÉ
-    const yawMax = Math.asin(Math.min(0.30, latMax / Math.max(p.v, 3)));
+    const yawMax = Math.asin(Math.min(0.32, latMax / Math.max(p.v, 3)));
     let yawT = p.steer * yawMax * Math.min(1, p.v / 3);
     // >>> CASSE volant tenu hors de la chaussée (ou à un carrefour) : la voiture braque bien plus, pour aller vers la mer ou s'engager sur une jetée
     if (libre) yawT = this.casse.lacet(yawT, yawMax, dt);
@@ -1238,13 +1322,13 @@ export class World {
     if (yawT > 0) yawT *= clamp((hi - p.d) / marge, 0, 1);
     if (yawT < 0) yawT *= clamp((p.d - lo) / marge, 0, 1);
     const yaw0 = p.yaw;
-    p.yaw += (yawT - p.yaw) * (1 - Math.exp(-dt * (vif ? 5.6 : 3.4)));
-    const yr = (p.yaw - yaw0) / dt;
+    p.yaw += (yawT - p.yaw) * (1 - Math.exp(-dt * (vif ? 5.8 * handlingMult : 3.5 * handlingMult)));
+    const yr = (p.yaw - yaw0) / safeDt;
     p.d = clamp(p.d + p.v * Math.sin(p.yaw) * dt, Math.min(lo, p.d), Math.max(hi, p.d));
     // >>> CARREFOUR dans la grande courbe, la voiture tire vers l'extérieur : il faut la tenir
-    { const kx = Math.sign(a.k) * Math.max(0, Math.abs(a.k) - 0.0031); p.derive = clamp(-p.v * p.v * kx * 0.40, -4.2, 4.2); p.d = clamp(p.d + p.derive * dt, Math.min(lo, p.d), Math.max(hi, p.d)); }
+    { const kx = Math.sign(a.k) * Math.max(0, Math.abs(a.k) - 0.0031); p.derive = clamp(-p.v * p.v * kx * (0.40 / handlingMult), -4.2, 4.2); p.d = clamp(p.d + p.derive * dt, Math.min(lo, p.d), Math.max(hi, p.d)); }
     // <<< CARREFOUR
-    p.s += p.v * Math.cos(p.yaw) * dt / Math.max(0.5, 1 - a.k * p.d);
+    p.s += p.v * Math.cos(p.yaw) * dt / Math.max(0.5, 1 - a.k * clamp(p.d, -22, 22));
     if (p.s > sLimite && p.s - sLimite < 3.0) { p.s = Math.max(sLimite, p.s - p.v * dt); p.v = Math.min(p.v, vLimite); }
     p.scrape = 0;
     const alat = p.v * yr + p.v * p.v * a.k;
@@ -1285,7 +1369,8 @@ export class World {
       for (const c of X) if (c.j === j && c.dir === dir) { n++; proche = Math.min(proche, Math.abs(c.d - depart)); }
       if (n < 6 && proche > 15 && rng() < dt * 0.6) {
         const v = this.crash && this.crash.on ? 12.5 + rng() * 6 : 9.5 + rng() * 4;
-        X.push({ j, dir, s: j * JCT - 1.75 * dir, d: depart, v, cur: v, yaw: dir > 0 ? Math.PI / 2 : -Math.PI / 2, paint: Math.floor(rng() * CAR_PAINTS.length), shape: Math.floor(rng() * 4), wheel: 0, cross: 1 });
+        const c0 = pickCar(rng(), rng());
+        X.push({ j, dir, s: j * JCT - 1.75 * dir, d: depart, v, cur: v, yaw: dir > 0 ? Math.PI / 2 : -Math.PI / 2, paint: c0.paint, shape: c0.shape, wheel: 0, cross: 1 });
       }
     }
     for (const c of X) {
@@ -1336,12 +1421,14 @@ export class World {
       maxSame += dense ? 22 + rng() * 44 : 42 + rng() * 85;
       const lane = rng() < 0.5 ? 0 : 1;
       const v = dense ? (lane === 0 ? 20 + rng() * 8 : 16 + rng() * 6) : (lane === 0 ? 15.5 + rng() * 3.5 : 12.5 + rng() * 3.5);
-      T.push({ s: maxSame, d: lane === 0 ? 1.95 : 5.45, lane, v, cur: v, dir: 1, paint: Math.floor(rng() * CAR_PAINTS.length), shape: Math.floor(rng() * 4), wheel: 0 });
+      const c0 = pickCar(rng(), rng());
+      T.push({ s: maxSame, d: lane === 0 ? 1.95 : 5.45, lane, v, cur: v, dir: 1, paint: c0.paint, shape: c0.shape, wheel: 0 });
     }
     for (let g = 0; g < 90 && maxOn < p.s + FAR; g++) {
       maxOn += dense ? 22 + rng() * 42 : 38 + rng() * 75;
       const v = dense ? 18 + rng() * 9 : 13 + rng() * 6;
-      T.push({ s: maxOn, d: -1.95, lane: -1, v, cur: v, dir: -1, paint: Math.floor(rng() * CAR_PAINTS.length), shape: Math.floor(rng() * 4), wheel: 0 });
+      const c0 = pickCar(rng(), rng());
+      T.push({ s: maxOn, d: -1.95, lane: -1, v, cur: v, dir: -1, paint: c0.paint, shape: c0.shape, wheel: 0 });
     }
     for (const c of T) {
       // >>> CRASH une épave ne conduit plus
@@ -1370,8 +1457,18 @@ export class World {
       const cur0 = c.cur, cb = this.crash && this.crash.on ? this.crash.leadFor(c, lead) : null;
       if (cb) { lead = cb.gap; vLead = cb.v; }
       // <<< CRASH
-      const target = lead < 60 ? Math.min(c.v, Math.max(0, vLead + (lead - 9.5) * 0.6)) : c.v;
-      c.cur += (target - c.cur) * (1 - Math.exp(-dt * 1.6));
+      let target = lead < 60 ? Math.min(c.v, Math.max(0, vLead + (lead - 9.5) * 0.6)) : c.v;
+      // 黑金皇冠 3.0 被动「气场震慑」：周围轻型车急刹降速 30%，极易滚出连环追尾
+      const aura = this.crash && this.crash.on && this.vehCfg && this.vehCfg.auraSlowLightCars;
+      let auraHit = false;
+      if (aura && (c.shape === 0 || c.shape === 1)) {
+        const dsA = c.s - p.s, ddA = c.d - p.d;
+        if (dsA > -4 && dsA < aura.radiusM && Math.abs(ddA) < 7.5) {
+          target *= aura.speedFactor;
+          auraHit = true;
+        }
+      }
+      c.cur += (target - c.cur) * (1 - Math.exp(-dt * (auraHit ? 5.0 : 1.6)));
       // >>> CRASH freinage d'urgence, limité par l'adhérence
       // >>> CARAMBOLAGE chacun freine comme il peut (cb.dec, en m/s²) : celui qui a vu trop tard ne s'arrête pas à temps
       if (cb) c.cur = Math.max(Math.min(c.cur, Math.max(0, cb.v + (cb.gap - 7.5) * 1.1)), cur0 - (cb.dec || 8.5) * dt, 0);

@@ -3,6 +3,7 @@
 // Repère de la voiture : x à droite, y en haut, z vers l'avant ; b.R envoie la voiture dans le repère route.
 
 export const G = 9.81;
+export const MAX_BLAST_V = 34;          // 冲击波/撞飞速度硬上限 (m/s)，防止穿模或飞出场景
 export const HL = 2.30, HW = 0.92;      // demi-longueur, demi-largeur de la caisse (points d'appui au sol)
 export const FL = 2.44, FW = 0.965;     // demi-longueur et demi-largeur hors tout, pare-chocs compris : l'emprise au sol
 export const HC = 0.50;                 // hauteur du centre de gravité, voiture posée
@@ -20,10 +21,19 @@ export const HULL = [
 ];
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
+export function setBodyMass(b, mass) {
+  const m = Math.max(400, Number(mass) || 1450);
+  b.m = m;
+  const ix = m * (1.3 * 1.3 + 4.6 * 4.6) / 12 * 0.9;
+  const iy = m * (1.84 * 1.84 + 4.6 * 4.6) / 12;
+  const iz = m * (1.84 * 1.84 + 1.3 * 1.3) / 12 * 1.1;
+  if (!b.I) b.I = new Float64Array(3);
+  b.I[0] = ix; b.I[1] = iy; b.I[2] = iz;            // tangage, lacet, roulis
+  return b;
+}
+
 export function mkRigid(b, mass) {
-  b.m = mass;
-  const ix = mass * (1.3 * 1.3 + 4.6 * 4.6) / 12 * 0.9, iy = mass * (1.84 * 1.84 + 4.6 * 4.6) / 12, iz = mass * (1.84 * 1.84 + 1.3 * 1.3) / 12 * 1.1;
-  b.I = new Float64Array([ix, iy, iz]);            // tangage, lacet, roulis
+  setBodyMass(b, mass);
   b.q = new Float64Array([1, 0, 0, 0]);
   b.R = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
   b.w = new Float64Array(3);
@@ -336,9 +346,10 @@ export function obb(a, b, out) {
 // La forme de collision d'une voiture reprend celle qu'on dessine (sh_car.js) : caisse arrondie, pavillon taillé par ses plans
 // (pare-brise, lunette selon la carrosserie, flancs), zones de froissement et enfoncements compris. Deux voitures se touchent
 // donc là où on les voit se toucher, et une tôle enfoncée laisse entrer ce qui l'a enfoncée.
-export const TYPES = [[0, 0], [1, 0.02], [2, 0.17], [1, 0.10]];      // comme SHAPES dans main.js : carrosserie (0 fastback, 1 berline, 2 break), hauteur en plus
+export const TYPES = [[0, 0.03], [1, 0.04], [2, 0.34], [1, 0.10]]; // 0 红的士, 1 普桑/505, 2 平头面包车/海狮, 3 皇冠133/公爵王
 const ZF = 1.10, LF = 1.32, ZR = -1.68, LR = 0.74;                   // zones de froissement, comme dans sh_car.js
-const RS = [0.215, 0.62, 1.7], RP = [-0.32, -1.00, -1.98];
+const RS = [0.72, 0.74, 1.65], RP = [-1.06, -1.08, -2.06];
+const WSZ = [1.15, 1.16, 2.22], WSS = [0.72, 0.74, 1.65];
 
 // Distance signée à la carrosserie de b, au point (x, y, z) de son repère (origine au sol sous le centre). Négative dedans.
 export function carSdf(b, x, y, z) {
@@ -351,8 +362,8 @@ export function carSdf(b, x, y, z) {
   const qx = ax - 0.795, qy = Math.abs(y - 0.555) - 0.185, qz = Math.abs(z + 0.01) - 2.28;
   const mx = Math.max(qx, 0), my = Math.max(qy, 0), mz = Math.max(qz, 0);
   let d = Math.sqrt(mx * mx + my * my + mz * mz) + Math.min(Math.max(qx, qy, qz), 0) - 0.16;
-  const rs = RS[t];
-  const cab = Math.max(y - (1.292 + h - 0.13 * ax * ax), ((y - 0.90) + 0.62 * (z - 1.13)) * 0.85, ((y - 1.30 - h) - rs * (z - RP[t])) / Math.sqrt(1 + rs * rs),
+  const rs = RS[t], ws = WSS[t], wz = WSZ[t];
+  const cab = Math.max(y - (1.292 + h - 0.13 * ax * ax), ((y - 0.90) + ws * (z - wz)) / Math.hypot(1, ws), ((y - 1.30 - h) - rs * (z - RP[t])) / Math.hypot(1, rs),
     ((ax - 0.82) + 0.34 * (y - 0.90)) * 0.9468, 0.82 - y, -(z + 2.33));
   if (cab < d) d = cab;
   const D = dm.dents;
@@ -372,16 +383,16 @@ for (let t = 0; t < 3; t++) {
   for (const z of [-2.44, 2.42]) for (const x of [-0.6, 0, 0.6]) for (const y of [0.24, 0.55, 0.86]) P.push(x, y, z);
   // dessus du capot, et du coffre s'il y en a un (un break porte son pavillon jusqu'au bout)
   for (const z of [1.25, 1.6, 1.95, 2.3]) for (const x of [-0.62, 0, 0.62]) P.push(x, 0.9, z);
-  if (t < 2) for (const z of (t === 0 ? [-2.05, -2.32] : [-1.75, -2.05, -2.32])) for (const x of [-0.62, 0, 0.62]) P.push(x, 0.9, z);
+  if (t < 2) for (const z of [-1.75, -2.05, -2.32]) for (const x of [-0.62, 0, 0.62]) P.push(x, 0.9, z);
   PTS.push(P);
 }
 // le pavillon dépend de la hauteur : une liste par carrosserie du jeu
 const PTS4 = TYPES.map(([t, h]) => {
-  const P = PTS[t].slice(), top = 1.275 + h, zr = RP[t], zb = Math.max(zr - (1.30 + h - 0.95) / RS[t], -2.25);
+  const P = PTS[t].slice(), top = 1.275 + h, zr = RP[t], zf = WSZ[t] - (top - 0.95) / WSS[t], zb = Math.max(zr - (1.30 + h - 0.95) / RS[t], -2.25);
   // pavillon : une grille ; puis la ceinture de caisse, le pare-brise et la lunette
-  for (let i = 0; i <= 3; i++) { const z = 0.48 + (zr - 0.48) * i / 3; for (const x of [-0.68, 0, 0.68]) P.push(x, top - (x ? 0.06 : 0), z); }
-  for (const x of [-0.80, 0.80]) P.push(x, 0.95, 1.02, x, 0.95, zb, x, 0.95, (1.02 + zb) * 0.5, x * 0.92, 1.12, (0.48 + zr) * 0.5, x * 0.92, 1.12, 0.7, x * 0.92, 1.12, zr + (zb - zr) * 0.5);
-  for (const x of [-0.5, 0, 0.5]) P.push(x, 1.08, 0.82, x, 1.08, zr + (zb - zr) * 0.5);
+  for (let i = 0; i <= 3; i++) { const z = zf + (zr - zf) * i / 3; for (const x of [-0.68, 0, 0.68]) P.push(x, top - (x ? 0.06 : 0), z); }
+  for (const x of [-0.80, 0.80]) P.push(x, 0.95, WSZ[t] - 0.08, x, 0.95, zb, x, 0.95, (WSZ[t] - 0.08 + zb) * 0.5, x * 0.92, 1.12, (zf + zr) * 0.5, x * 0.92, 1.12, WSZ[t] - (1.12 - 0.95) / WSS[t], x * 0.92, 1.12, zr + (zb - zr) * 0.5);
+  for (const x of [-0.5, 0, 0.5]) P.push(x, 1.08, WSZ[t] - (1.08 - 0.90) / WSS[t], x, 1.08, zr + (zb - zr) * 0.5);
   return new Float64Array(P);
 });
 
