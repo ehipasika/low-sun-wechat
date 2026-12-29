@@ -836,7 +836,10 @@ safeDefine(g, 'fetch', async function wxFetch(input, _init) {
 
   const isBinaryCache = /\.(glb|bin)$/i.test(clean);
   if (isBinaryCache) {
-    const res = await fetchArrayBuffer(clean, { cache: true, version: 'v1' });
+    // Keep the old URL intact for older clients. The content hash also keys
+    // the on-device cache, even if a CDN ignores URL query parameters.
+    const asset = clean === 'car/santana.glb' ? 'car/santana-4d4ae8ab.glb' : clean;
+    const res = await fetchArrayBuffer(asset, { cache: true, version: 'v1' });
     return {
       ok: true,
       status: 200,

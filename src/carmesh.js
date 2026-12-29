@@ -2,7 +2,7 @@
 // Le fichier vient de Blender : X = côté gauche, Y = haut, Z = avant. Le jeu a +X à droite : on retourne X et le sens des triangles.
 import { Program } from './glx.js';
 import { CARMESH_VS, CARMESH_FS, CARMESH_DEPTH_FS } from './sh_carmesh.js';
-import { buildModAttachments } from './car_mods.js';
+import { buildModAttachments, fitCoachRims } from './car_mods.js';
 
 const MATS = ['paint', 'chrome', 'glass', 'rubber', 'black', 'lens_red', 'lens_clear', 'lens_amber', 'reflector', 'leather',
   'interior_dark', 'wheel_metal', 'brake', 'under', 'wood', 'dial', 'sign', 'plate'];
@@ -268,7 +268,7 @@ export class CarMesh {
     const gl = this.gl;
     const hasSplitParts = pieces.some(p => p.name === 'hood' || p.name === 'door_L');
     const mod = attachments ? buildModAttachments(attachments) : { verts: new Float32Array(0), idx: [] };
-    let totalVerts = mod.verts.length / 10;
+    let totalVerts = (mod.verts.length + (mod.rims?.verts.length||0)) / 10;
     for (const pc of pieces) for (const pr of pc.prims) totalVerts += pr.pos.count;
     const V = new Float32Array(totalVerts * 10);     // 10 flottants par sommet (pos, nrm, mg, uv)
     const lots = { opaque: Array.from({ length: NG }, () => []), verre: Array.from({ length: NG }, () => []), roues: [] };
@@ -318,8 +318,10 @@ export class CarMesh {
       const modBase = nv;
       V.set(mod.verts, modBase * 10);
       nv += mod.verts.length / 10;
-      for (let k = 0; k < mod.idx.length; k++) lots.opaque[0].push(modBase + mod.idx[k]);
+      // Match the host panel so the complete kit follows it in a crash.
+      for (const i of mod.idx) lots.opaque[mod.verts[i * 10 + 6] >> 5].push(modBase + i);
     }
+    if (mod.rims) lots.roues=fitCoachRims(V,lots.roues,mod.rims);
     if (inconnues.size) console.warn('matières inconnues dans la voiture :', [...inconnues].join(', '));
     let totalIdx = 0;
     for (const l of lots.opaque) totalIdx += l.length;
@@ -350,8 +352,8 @@ export class CarMesh {
   }
 
   // Les uniformes de pose (uCarPos, uCarRot, uCarRoad, uCarState, uPaint…) sont posés par l'appelant, comme pour la voiture tracée au rayon.
-  drawOpaque(c, dm) {
-    const gl = this.gl, pr = this.prog, P = this.partis(dm), W = this._roues;
+  drawOpaque(c, dm, pr = this.prog) {
+    const gl = this.gl, P = this.partis(dm), W = this._roues;
     gl.bindVertexArray(this.va);
     pr.set('uPass', 0); pr.set('uRoue', 0, 0, 0, 0); pr.set('uSpin', 0, 0);
     for (let g = 0; g < NG; g++) if (!P[g] && this.opaque[g][1]) gl.drawElements(gl.TRIANGLES, this.opaque[g][1], gl.UNSIGNED_INT, this.opaque[g][0] * 4);
@@ -363,8 +365,8 @@ export class CarMesh {
     }
   }
 
-  drawGlass(dm) {
-    const gl = this.gl, pr = this.prog, P = this.partis(dm);
+  drawGlass(dm, pr = this.prog) {
+    const gl = this.gl, P = this.partis(dm);
     gl.bindVertexArray(this.va);
     pr.set('uPass', 1); pr.set('uRoue', 0, 0, 0, 0); pr.set('uSpin', 0, 0);
     for (let g = 0; g < NG; g++) if (!P[g] && this.verre[g][1]) gl.drawElements(gl.TRIANGLES, this.verre[g][1], gl.UNSIGNED_INT, this.verre[g][0] * 4);

@@ -1,15 +1,19 @@
+import authoredTraffic from './traffic_plan.js';
+import { IncidentTape, IncidentViewer, replayActors, encodeIncident, decodeIncident } from './incident.js';
 // Low Sun : boucle de jeu, rendu, commandes.
 import { Program, makeTexture, makeTarget, freeTarget, perspective, viewFromBasis, mul4, v3 } from './glx.js';
+import { roadAtlas, roadsideTile } from './road_decals.js';
 import { STRIP_VS, ROAD_FS, RIGHT_FS, LEFT_FS, OCEAN_VS, OCEAN_FS, SKY_VS, SKY_FS } from './sh_world.js';
 import { BOX_VS, BOX_FS, PALM_VS, PALM_FS, PEOPLE_VS, PEOPLE_FS, CARD_VS, CARD_FS, BIRD_VS, BIRD_FS } from './sh_objects.js';
-import { CAR_VS, CAR_FS } from './sh_car.js';
-import { FS_VS, DOWN_FS, UP_FS, COMPOSITE_FS, FINAL_FS } from './sh_post.js';
+import { CAR_VS, CAR_FS, SHAPES } from './sh_car.js';
+import { FS_VS, DOWN_FS, UP_FS, COMPOSITE_FS, FINAL_FS, RENDER_DEFAULTS, speedBlur } from './sh_post.js';
 import { World, CAR_PAINTS, mulberry32, JCT } from './world.js';
 import { boxMesh, cubeMesh, palmMesh } from './meshes.js';
 import { Sound } from './audio.js';
 import { CoachDirector } from './coach.js';
 // >>> MAILLAGE
 import { CarMesh } from './carmesh.js';
+import { Workshop } from './workshop.js';
 import { buildJetta95, createDecalAtlas } from './jetta95.js';
 import { buildSantana } from './santana.js';
 import { buildVehicleProceduralMesh } from './car_mods.js';
@@ -59,14 +63,20 @@ if (!LDR) { const t = makeTarget(gl, 4, 4, hdrFmt(), true); if (!t.ok) LDR = tru
 const ldrFmt = { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
 
 // --- monde et textures de données ---
-const world = new World();
+let world = new World();
 world.p.s = num('s0', 40);
 world.p.d = num('d0', 1.95);
 world.cruise = num('cruise', 21);
 world.p.v = world.cruise;
+if (authoredTraffic) world.setTrafficPlan(authoredTraffic);
 const sound = new Sound();
 // >>> CRASH
-const crash = new Crash({ gl, world, sound, Q });
+let crash = new Crash({ gl, world, sound, Q });
+const tape = new IncidentTape();
+crash.recorder = tape;
+sound.onReplaySound = (...args) => {
+  if (tape.armed && tape.audio.length < 128) tape.audio.push(args);
+};
 // >>> POINTS
 const score = new Score({ crash, hud: Q.get('hud') !== '0' });
 // <<< POINTS
@@ -108,10 +118,17 @@ if (radioBtn) {
   const nd = new Uint8Array(256 * 256 * 4), r = mulberry32(12345);
   for (let i = 0; i < nd.length; i++) nd[i] = Math.floor(r() * 256);
   var noiseTex = makeTexture(gl, 256, 256, { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, wrap: gl.REPEAT, data: nd, mips: true });
+  const roadsideMap = iron => makeTexture(gl, 128, 64, {
+    internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE,
+    data: roadsideTile(iron), mips: true, wrap: iron ? gl.CLAMP_TO_EDGE : gl.REPEAT
+  });
+  var drainTex = roadsideMap(true), curbTex = roadsideMap(false);
+  var roadInk = makeTexture(gl, 128, 64, { internal: gl.R8, format: gl.RED, type: gl.UNSIGNED_BYTE, data: roadAtlas(), mips: true });
   var palmTex = makeTexture(gl, 1024, 2, { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, filter: gl.NEAREST, data: world.palmTable });
 }
 // >>> CASSE
-const casse = new Casse({ gl, world, crash, score, sound, palmTex });
+let casse = new Casse({ gl, world, crash, score, sound, palmTex });
+casse.recorder = tape;
 // <<< CASSE
 // >>> GARAGE & HP 顶层车库管理与玩家血条状态机（单向冻结配置注入）
 const garage = new GarageManager();
@@ -143,16 +160,23 @@ crash.isVoiceHolding = () => !menu?.isOpen && !settlement?.isOpen && coach.isRep
   crash.onImpact = (A, B, sev, proche) => {
     if (menu && menu.isOpen) { menu.onShowcaseImpact(A, B, sev); return; }
     if (settlement && settlement.isOpen) return;
+    if (A === crash.pb || B === crash.pb || proche) tape.hit = true;
+    tape.event(crash.tSim, 'contact', { a:A?.id, b:B?.id ?? null, sev, proche,
+      s:A?.s, d:A?.d, y:A?.y, otherS:B?.s, otherD:B?.d, otherY:B?.y });
     if (origImpact) origImpact(A, B, sev, proche);
   };
   const origDetail = crash.onCrashDetail;
   crash.onCrashDetail = (kind, data) => {
     if ((menu && menu.isOpen) || (settlement && settlement.isOpen)) return;
+    if (kind === 'explosion' || kind === 'tonneau') tape.hit = true;
+    tape.event(crash.tSim, kind, data);
     if (origDetail) origDetail(kind, data);
   };
   const origCasseDetail = casse.onDetail;
   casse.onDetail = (kind, data) => {
     if ((menu && menu.isOpen) || (settlement && settlement.isOpen)) return;
+    if(tape.armed) tape.hit=true;
+    tape.event(crash.tSim, kind, kind === 'pedestrian' ? { v:data.v } : data);
     if (origCasseDetail) origCasseDetail(kind, data);
   };
   const origScoreCasse = score.casse.bind(score);
@@ -173,7 +197,7 @@ coach.onSub = (payload) => {
   subBox.classList.remove('tone-calm', 'tone-humor', 'tone-toxic', 'tone-rage', 'tone-replay-a', 'tone-replay-s');
   if (payload.tone) subBox.classList.add('tone-' + payload.tone);
   subBox.innerHTML = '<b></b><span></span>';
-  subBox.firstChild.textContent = payload.badge || '老广教练';
+  subBox.firstChild.textContent = payload.badge || '冧SIR';
   subBox.lastChild.textContent = payload.text;
   subBox.classList.add('on');
 };
@@ -351,7 +375,7 @@ const put = (buf, arr, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferDat
 const putSub = (buf, arr, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, arr.subarray(0, Math.max(n, 8))); };
 function uploadWorld(quoi = 'tout') {
   if (quoi === 'tout') {
-    for (const k of ['road', 'right', 'left']) put(strips[k].vb, strips[k].arr);
+    for (const k of ['road', 'right', 'left']) put(strips[k].vb, world[k + 'V']);
     put(inst.box.ib, world.boxes, world.nBoxes * 16);
     put(inst.palm.ib, world.palms, world.nPalms * 8);
   }
@@ -360,13 +384,13 @@ function uploadWorld(quoi = 'tout') {
 }
 
 // --- cibles de rendu et résolution ---
-const SCALES = [1, 0.85, 0.72, 0.6, 0.5];
+const SCALES = RENDER_DEFAULTS.scales;
 const fixedScale = num('scale', 0);
 const isTouch = matchMedia('(pointer: coarse)').matches;
 let scaleIdx = isTouch ? 2 : 1;
 const T = { scene: null, ldr: null, down: [], up: [] };
 let tirSuite = 0;      // DÉTAIL : compteur des tirages par voiture
-const NB = 5;
+const NB = RENDER_DEFAULTS.levels;
 function allocTargets() {
   freeTarget(gl, T.scene); freeTarget(gl, T.ldr);
   T.down.forEach(t => freeTarget(gl, t)); T.up.forEach(t => freeTarget(gl, t));
@@ -432,6 +456,7 @@ function gesture() {
   if (!userActive) { userActive = true; hintTimer = 3.5; }
 }
 canvas.addEventListener('pointerdown', e => {
+  if (viewing) return;
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   pointers.set(e.pointerId, { x0: e.clientX, x: e.clientX });
   gesture(); e.preventDefault();
@@ -453,6 +478,12 @@ canvas.addEventListener('pointercancel', pUp);
 canvas.addEventListener('touchend', () => askTilt(), { passive: true });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('keydown', e => {
+  if (viewing) {
+    if (e.key === 'Escape') replay.close();
+    if (e.code === 'Space' && !e.repeat) replay.toggle();
+    e.preventDefault();
+    return;
+  }
   if (menu && menu.isOpen) {
     if (document.activeElement && document.activeElement.tagName === 'INPUT') {
       if (e.key === 'Escape') { e.preventDefault(); document.activeElement.blur(); }
@@ -543,8 +574,8 @@ function readInput(dt) {
 
 // --- caméra ---
 const proj = new Float32Array(16), view = new Float32Array(16), vp = new Float32Array(16);
-const cam = { heading: 0, d: world.p.d, pos: [0, 2.3, -7], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, 1], tanX: 1, tanY: 1, shake: 0 };
-const garageShowcase = { active: false, yaw: 0.68, targetYaw: 0.68, pauseSpin: 0 };
+let cam = { heading: 0, d: world.p.d, pos: [0, 2.3, -7], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, 1], tanX: 1, tanY: 1, shake: 0 };
+const garageShowcase = new Workshop(gl);
 const tA = {};
 const ORBIT = Q.has('orbit') ? num('orbit', 0) * Math.PI / 180 : null;
 function updateCamera(dt) {
@@ -573,33 +604,19 @@ function updateCamera(dt) {
   // >>> CRASH caméra de crash pendant le ralenti
   { const cc = crash.camera(pos, f); if (cc) { pos = cc.pos; f = cc.f; } }
   // <<< CRASH
-  // >>> GARAGE 车库下半屏抽屉展开态：360° 实时展车台机位（车体上移至上半屏，避免被抽屉遮挡）
-  if (garageShowcase.active && !crash.cam.on) {
-    if (garageShowcase.pauseSpin > 0) garageShowcase.pauseSpin = Math.max(0, garageShowcase.pauseSpin - dt);
-    else garageShowcase.targetYaw += dt * 0.38;
-    garageShowcase.yaw += (garageShowcase.targetYaw - garageShowcase.yaw) * (1 - Math.exp(-dt * 9));
-    const h = a.th + p.yaw + garageShowcase.yaw;
-    const R = aspect < 1 ? 5.65 : 5.0;
-    const H = 1.62;
-    const cx = a.x + Math.cos(a.th) * p.d - ox, cz = a.z - Math.sin(a.th) * p.d - oz;
-    pos = [cx - Math.sin(h) * R, H, cz - Math.cos(h) * R];
-    // 注视点下移至 y=0.08，使 3D 车辆稳稳停留在竖屏上半屏展台中央
-    f = v3.norm([cx - pos[0], (aspect < 1 ? 0.08 : 0.62) - H, cz - pos[2]]);
-  }
-  // <<< GARAGE
   // >>> MENU 首页未进入慢镜碰撞时采用右偏展示机位
-  if (menu && menu.isOpen && !crash.cam.on && !garageShowcase.active) {
+  if (menu && menu.isOpen && !crash.cam.on) {
     menu.applyShowcaseCamera(cam, world, time);
     pos = cam.pos; f = cam.f;
   }
   // <<< MENU
   // léger tremblement avec la vitesse
-  const sh = garageShowcase.active ? 0 : (0.010 * k * k + cam.shake);
+  const sh = 0.010 * k * k + cam.shake;
   cam.shake *= Math.exp(-dt * 6);
   pos[0] += Math.sin(time * 37.1) * sh; pos[1] += Math.sin(time * 51.7 + 1.3) * sh * 0.8;
   let r = v3.norm([f[2], 0, -f[0]]);
   let u = v3.cross(f, r);
-  const roll = garageShowcase.active ? 0 : (-p.steer * 0.010 * Math.min(1, k * 2));
+  const roll = -p.steer * 0.010 * Math.min(1, k * 2);
   const cr = Math.cos(roll), sr = Math.sin(roll);
   const r2 = [r[0] * cr + u[0] * sr, r[1] * cr + u[1] * sr, r[2] * cr + u[2] * sr];
   u = [u[0] * cr - r[0] * sr, u[1] * cr - r[1] * sr, u[2] * cr - r[2] * sr];
@@ -607,7 +624,7 @@ function updateCamera(dt) {
   cam.pos = pos; cam.f = f; cam.r = r; cam.u = u;
   let tanY = Math.tan(32.5 * Math.PI / 180) * 9 / 16;
   if (aspect < 16 / 9) tanY = Math.min(Math.tan(43 * Math.PI / 180), Math.tan(32.5 * Math.PI / 180) / aspect);
-  tanY *= num('fov', 1) * (garageShowcase.active ? 1 : (1 + 0.20 * k * k + 0.035 * (cam.kick || 0)));
+  tanY *= num('fov', 1) * (1 + 0.20 * k * k + 0.035 * (cam.kick || 0));
   // >>> CRASH
   tanY *= crash.fovK;
   // <<< CRASH
@@ -623,9 +640,15 @@ function project(x, y, z) {
 
 // >>> MAILLAGE voiture du joueur en vrai maillage ; 支持车库多车型切换、实时改装挂件合批与异步 GLB 竞态防护
 const heroMesh = new CarMesh(gl);
+let heroGLB = false;
 let heroLoadSeq = 0;
 
 function spawnGarageUpgradeSparks() {
+  if (garageShowcase.active) {
+    garageShowcase.flash = 1;
+    try { sound.event('choc', 0.32); } catch {}
+    return;
+  }
   const p = world.p;
   const a = world.road.at(p.s, tA);
   const wx = a.x + Math.cos(a.th) * p.d;
@@ -641,15 +664,19 @@ function spawnGarageUpgradeSparks() {
 
 function applyHeroBuild(cfg = null, { sparks = false, resetHp = false } = {}) {
   const nextCfg = cfg || garage.getRuntimeConfig();
+  if (garageShowcase.active && nextCfg.vehicleId !== activeVehicleCfg.vehicleId) garageShowcase.faceFront();
   activeVehicleCfg = nextCfg;
-  if (resetHp) playerHp.reset(nextCfg);
-  world.applyVehicleConfig(nextCfg);
-  crash.applyVehicleConfig(nextCfg, playerHp);
-  casse.applyVehicleConfig(nextCfg, playerHp);
-  score.applyVehicleConfig(nextCfg);
+  if (!garageShowcase.active) {
+    if (resetHp) playerHp.reset(nextCfg);
+    world.applyVehicleConfig(nextCfg);
+    crash.applyVehicleConfig(nextCfg, playerHp);
+    casse.applyVehicleConfig(nextCfg, playerHp);
+    score.applyVehicleConfig(nextCfg);
+  }
 
-  if (Q.get('mesh') !== '0') {
+  if (garageShowcase.active || Q.get('mesh') !== '0') {
     const seq = ++heroLoadSeq;
+    heroGLB = false;
     const glbOverride = Q.get('glb');
     const carOverride = Q.get('car');
     if (glbOverride) {
@@ -666,9 +693,8 @@ function applyHeroBuild(cfg = null, { sparks = false, resetHp = false } = {}) {
     } else {
       let procData = null;
       try {
-        procData = buildVehicleProceduralMesh(nextCfg);
+        procData = buildVehicleProceduralMesh(nextCfg, garageShowcase.active);
         heroMesh.loadProcedural(procData);
-        if (procData.decalCanvas) heroMesh.uploadDecal(procData.decalCanvas);
         crash.setPlayerParts(heroMesh.partBoxes);
         window.__mesh = heroMesh.tris;
         if (window.__wxDiag) window.__wxDiag.hero = `${nextCfg.vehicleId}:proc(${heroMesh.tris})`;
@@ -679,6 +705,7 @@ function applyHeroBuild(cfg = null, { sparks = false, resetHp = false } = {}) {
         const decalCanvas = (procData && procData.decalCanvas) || createDecalAtlas(nextCfg.decal);
         heroMesh.load('car/santana.glb', decalCanvas, nextCfg.attachments, () => seq === heroLoadSeq).then(() => {
           if (seq !== heroLoadSeq) return;
+          heroGLB = true;
           crash.setPlayerParts(heroMesh.partBoxes);
           window.__mesh = heroMesh.tris;
           if (window.__wxDiag) window.__wxDiag.hero = `${nextCfg.vehicleId}:glb(${heroMesh.tris})`;
@@ -761,9 +788,8 @@ const carBoxes = new Float32Array(MAXCARBOX * 16), carBoxesAll = new Float32Arra
 let nCarBox = 0, nCarBoxAll = 0;
 const tB = {};
 const CAB_OFF = [-0.15, -0.15, 0.02, -0.18], CAB_LEN = [2.25, 2.30, 4.10, 2.45], CAB_H = [0.48, 0.50, 0.78, 0.55];
-const SHAPES = [[0, 0.03, 0], [1, 0.04, 0], [2, 0.34, 0], [1, 0.10, 0]];
 const CULL = Q.get('cull') === 'back' ? gl.BACK : gl.FRONT;
-const P_EXPOSURE = num('exp', 0.36), P_BLOOM = num('bloom', 0.09);
+const P_EXPOSURE = num('exp', RENDER_DEFAULTS.exp), P_BLOOM = num('bloom', RENDER_DEFAULTS.bloom);
 
 const VIEW = { vp, pos: [0, 0, 0], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, 1], tanX: 1, tanY: 1, sunDisk: 1 };
 function setCommon(pr) {
@@ -791,11 +817,36 @@ function setCommon(pr) {
   // <<< MAILLAGE
 }
 
+let flowRoad=null,flowOwner=null;
+function bindFlowRoad(pr){
+  if(flowOwner!==world.flow){
+    if(flowRoad)gl.deleteTexture(flowRoad);
+    flowOwner=world.flow;
+    const mask=flowOwner?.roadMask();
+    flowRoad=mask?makeTexture(gl,mask.width,mask.height,{
+      internal:gl.R8,format:gl.RED,type:gl.UNSIGNED_BYTE,data:mask.data
+    }):null;
+  }
+  tex(7,flowRoad||roadInk);
+  pr.set('uFlowRoad',7);
+  pr.set('uFlowSpan',flowRoad?flowOwner.packet.length:0,flowRoad&&flowOwner.packet.loop?1:0);
+}
+
 // Le décor, dessiné pour l'image du jeu (principal) ou pour une face du cube d'environnement.
 function drawWorld(principal) {
   const p = world.p;
   for (const [k, pr] of [['road', P.road], ['right', P.right], ['left', P.left]]) {
     setCommon(pr);
+    if (k !== 'left') tex(6, k === 'road' ? drainTex : curbTex);
+    else bindFlowRoad(pr);
+    pr.set('uRoadside', 6);
+    pr.set('uRoadHalf', world.routeSource?.roadHalf ?? world.sceneCfg.road.roadHalf);
+    if (k === 'road') {
+      tex(7, roadInk);
+      pr.set('uRoadInk', 7);
+      const road = world.sceneCfg.road;
+      pr.set('uStrip', road.roadHalf, road.lane, road.cross);
+    }
     gl.bindVertexArray(strips[k].va);
     gl.drawElements(gl.TRIANGLES, strips[k].n, gl.UNSIGNED_SHORT, 0);
   }
@@ -917,7 +968,7 @@ function renderEnv(cx, cz) {
 }
 
 const feux = new Float32Array(12);
-function gatherCars() {
+function gatherCars(frame) {
   const p = world.p, a = world.road.at(p.s, tA);
   // >>> CARREFOUR état des feux des trois carrefours proches, pour le rendu
   { const j0 = Math.max(1, Math.round(p.s / JCT)); for (let i = 0; i < 3; i++) { const j = j0 - 1 + i, f = j >= 1 ? world.feu(j) : null; feux[i * 4] = j >= 1 ? j * JCT : -1e6; feux[i * 4 + 1] = f ? f.bd : 2; feux[i * 4 + 2] = f ? f.tr : 0; } }
@@ -930,9 +981,11 @@ function gatherCars() {
   crash.decorateHero(drawList[0], a);
   // <<< CRASH
   /* >>> CASSE hauteur, tangage et roulis sur le terrain */ casse.decorer(drawList[0]); /* <<< CASSE */
-  const autres = [];
+  const autres = frame ? replayActors(frame) : [];
+  if (frame) feux.set(frame.feux);
+  else {
   // DÉTAIL : un tirage par voiture (tir), pour que deux berlines de la même couleur n'aient ni la même plaque ni la même sellerie
-  for (const c of world.traffic) if (c.s > p.s - 75 && c.s < p.s + 1480) autres.push({ s: c.s, d: c.d, dir: c.dir, wheel: c.wheel, v: c.cur, paint: c.paint, shape: c.shape, tir: c._tir || (c._tir = (++tirSuite * 0.6180339) % 1 + 0.001) });
+  for (const c of world.traffic) if (c.s > p.s - 75 && c.s < p.s + 1480) autres.push({ s: c.s, d: c.d, dir: c.dir, yaw: c.yaw || 0, wheel: c.wheel, v: c.cur, paint: c.paint, shape: c.shape, tir: c._tir || (c._tir = (++tirSuite * 0.6180339) % 1 + 0.001) });
   for (const c of world.parkedNear(parked)) autres.push({ s: c.s, d: c.d, dir: -1, wheel: 0, v: 0, paint: c.paint, shape: c.shape, parked: 1 });      // garées : pas de tirage, pour qu'elles ne changent pas de plaque en devenant des épaves
   // >>> CARREFOUR voitures qui traversent
   for (const c of world.cross) {
@@ -951,10 +1004,12 @@ function gatherCars() {
     return dist;
   };
   autres.sort((x, y) => scoreCar(x) - scoreCar(y));
+  }
   nCarBox = 0; nCarBoxAll = 0;
   const ox = world.origin.x, oz = world.origin.z;
   for (let i = 0; i < autres.length; i++) {
-    const c = autres[i], b = world.road.at(c.s, tA);
+    const c = autres[i];
+    const b = world.road.at(c.s, tA);
     const cx = Math.cos(b.th), sn = Math.sin(b.th), col = CAR_PAINTS[c.paint];
     const boite = (arr, n, ds, y, sx, sy, sz, style, r, g, bl) => {
       const k = n * 16, s2 = c.s + ds, b2 = ds ? world.road.at(s2, tB) : b;
@@ -984,6 +1039,7 @@ function gatherCars() {
     carsA[i * 4] = c ? c.s : 1e9; carsA[i * 4 + 1] = c ? c.d : 0; carsA[i * 4 + 2] = 2.30; carsA[i * 4 + 3] = 0.92;
     carsB[i * 4] = 1.24; carsB[i * 4 + 1] = c ? c.yawRel : 0; carsB[i * 4 + 2] = 0.20; carsB[i * 4 + 3] = 0;
   }
+  return autres;
 }
 
 function fsPass(pr, target, w, h) {
@@ -995,10 +1051,10 @@ function fsPass(pr, target, w, h) {
 }
 const tex = (unit, t) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); };
 
-function render() {
+function render(frame = null) {
   const S = T.scene, p = world.p;
   const ox = world.origin.x, oz = world.origin.z;
-  gatherCars();
+  const actors = gatherCars(frame);
   tex(0, noiseTex); tex(1, palmTex);
   if (nCarBox > 0) putSub(inst.carbox.ib, carBoxes, nCarBox * 16);
   if (nCarBoxAll > 0) putSub(inst.carboxAll.ib, carBoxesAll, nCarBoxAll * 16);
@@ -1016,6 +1072,18 @@ function render() {
 
   // >>> PIETONS
   pietons.update(world, time, cam.pos);
+  if (!frame && tape.armed) {
+    try {
+      tape.capture({world, crash, casse, cam, time, cars: actors, feux, cfg: activeVehicleCfg,
+        hud: replayHud(), envTick: Math.max(0, ENV.tick - 1), glb: heroGLB, final: replayFinal});
+      if (replayFinal && tape.saved) window.__wxPrepareReplay?.(tape.saved);
+    } catch (e) {
+      console.warn('[Replay] capture', e);
+      tape.reset();
+      window.__wxResetReplayShare?.();
+    }
+    replayFinal = false;
+  }
   // <<< PIETONS
   VIEW.vp = vp; VIEW.pos = cam.pos; VIEW.r = cam.r; VIEW.u = cam.u; VIEW.f = cam.f; VIEW.tanX = cam.tanX; VIEW.tanY = cam.tanY; VIEW.sunDisk = 1;
   gl.bindFramebuffer(gl.FRAMEBUFFER, S.fb);
@@ -1082,7 +1150,7 @@ function render() {
   let low = T.down[NB - 1];
   for (let i = NB - 2; i >= 0; i--) {
     const u = T.up[i];
-    fsPass(P.up, u, u.w, u.h).set('uTex', 0).set('uTex2', 1).set('uTexel', 1 / low.w, 1 / low.h).set('uSpread', 0.92);
+    fsPass(P.up, u, u.w, u.h).set('uTex', 0).set('uTex2', 1).set('uTexel', 1 / low.w, 1 / low.h).set('uSpread', RENDER_DEFAULTS.spread);
     tex(0, low.tex); tex(1, T.down[i].tex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     low = u;
@@ -1094,14 +1162,14 @@ function render() {
   const aspect = canvas.width / canvas.height;
   const pr = fsPass(P.comp, T.ldr, T.ldr.w, T.ldr.h);
   pr.set('uScene', 0).set('uBloom', 1).set('uVP', vpt[2] > 0 ? vpt[0] : 0.5, vpt[2] > 0 ? vpt[1] : 0.6);
-  const blurRef = Math.max(36, (world.vmax || 44) * 0.85);
-  pr.set('uBlur', num('blur', 1) * Math.min(0.125, 0.105 * Math.pow(p.v / blurRef, 1.1))).set('uSunUv', sun[0], sun[1], sun[2] > 0 ? 1 : 0);
-  pr.set('uAspect', aspect).set('uExposure', P_EXPOSURE).set('uBloomK', P_BLOOM).set('uTime', time).set('uRays', num('rays', 0.045));
+  const blur = speedBlur(p.v, world.vmax, num('blur', RENDER_DEFAULTS.blur));
+  pr.set('uSunUv', sun[0], sun[1], sun[2] > 0 ? 1 : 0);
+  pr.set('uAspect', aspect).set('uBloomK', P_BLOOM).set('uTime', time).set('uRays', num('rays', RENDER_DEFAULTS.rays));
   // >>> CRASH fondu de remise sur la route, flou réduit pendant le ralenti
-  pr.set('uExposure', P_EXPOSURE * crash.expo).set('uBlur', num('blur', 1) * Math.min(0.125, 0.105 * Math.pow(p.v / blurRef, 1.1)) * (garageShowcase.active ? 0 : crash.blurK));
+  pr.set('uExposure', P_EXPOSURE * crash.expo).set('uBlur', blur * crash.blurK);
   // <<< CRASH
   // >>> MENU 首页动态模糊滤镜
-  const mb = menu ? menu.getBlurUniforms(cam, world, crash) : { blur: 0, dx: 0, dy: 0 };
+  const mb = menu && !frame ? menu.getBlurUniforms(cam, world, crash) : { blur: 0, dx: 0, dy: 0 };
   pr.set('uMenuBlur', mb.blur).set('uMenuDir', mb.dx, mb.dy);
   // <<< MENU
   // >>> PROFONDEUR de champ pendant les plans de crash : la mise au point suit le sujet de la caméra. Ouverture d'un objectif de cinéma
@@ -1132,9 +1200,215 @@ function render() {
   if (settlement && settlement.shouldCaptureSnapshot()) settlement.captureCanvasSnapshot(canvas);
 }
 
+// The recorder samples the completed frame, including the sorted proxy vehicles.
+// Only swap render bindings during this synchronous pass. Gameplay retains its own world.
+let viewing = null, replayFinal = false, replayMuted = false, replayMesh = false;
+let replayVoice = null;
+const replaySounds = new Set();
+const markHud = () => window.__wxHudMarkDirty?.();
+function replayHud() {
+  const h = window.__wxHudState || {}, a = coach.activeEntry;
+  const popup = score.pop?.[score.pop.length - 1];
+  return {
+    hp: playerHp.snapshot(), bp: Math.round(coach.bp || 0), voice: a?.id || null,
+      pose: h.subOn && a && h.poseEntry === a ? h.coachPose : -1,
+    hint: h.hintOn ? h.hint : '', text: h.subOn ? h.subText : '', total: Math.round(score.vu || score.total || 0),
+    combo: score.serie ? [score.serie.pts, score.mult] : null,
+    popup: popup ? [popup.titre, popup.detail] : null,
+    radio: h.radioOn ? [h.radioStation,h.radioTitle] : null
+  };
+}
+function stopReplayAudio() {
+  for (const s of replaySounds) { try { s.stop(); } catch {} }
+  replaySounds.clear();
+  if (replayVoice != null) window.__wxStopVoice?.(true);
+  replayVoice = null;
+}
+function playReplayAudio(f) {
+  const ctx = sound.ctx;
+  if (!viewing || viewing.silent || document.hidden) return;
+  if (ctx && ctx.state !== 'suspended') for (const [name, gain, rate, pan, bus, delay] of f.audio) {
+    if (!Object.prototype.hasOwnProperty.call(sound.buf, name) || !sound.buf[name] || replaySounds.size >= 32) continue;
+    try {
+      const src = ctx.createBufferSource(), volume = ctx.createGain();
+      src.buffer = sound.buf[name];
+      src.playbackRate.value = Math.min(3, Math.max(.1, rate * (bus === 'monde' ? .42 + .58 * f.ts : 1)));
+      volume.gain.value = Math.min(.55, Math.max(0, gain * .42));
+      src.connect(volume);
+      if (pan && ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1,Math.min(1,pan));
+        volume.connect(p); p.connect(ctx.destination);
+      } else volume.connect(ctx.destination);
+      src.onended = () => replaySounds.delete(src);
+      src.start(ctx.currentTime + Math.max(0, Math.min(2,delay)));
+      replaySounds.add(src);
+    } catch {}
+  }
+  const id = f.hud.voice;
+  if (id !== replayVoice) {
+    if (replayVoice != null) window.__wxStopVoice?.(true);
+    replayVoice = id;
+    const item = coach.byId.get(id);
+    if (item && window.__wxPlayVoice) window.__wxPlayVoice(item.path, { duration: item.duration });
+  }
+}
+function replayGeometry(cfg, glb, restore = false) {
+  const seq = ++heroLoadSeq;
+  const data = buildVehicleProceduralMesh(cfg);
+  heroMesh.loadProcedural(data);
+  heroGLB = false;
+  if (data.decalCanvas) heroMesh.uploadDecal(data.decalCanvas);
+  if (restore) crash.setPlayerParts(heroMesh.partBoxes);
+  if (glb && cfg.useGlb) {
+    heroMesh.load('car/santana.glb', data.decalCanvas || createDecalAtlas(cfg.decal),
+      cfg.attachments, () => seq === heroLoadSeq).then(() => {
+        if (seq !== heroLoadSeq) return;
+        heroGLB = true;
+        if (restore) crash.setPlayerParts(heroMesh.partBoxes);
+      }).catch(() => window.__wxReplayError?.('精细车模未载入，使用基础车模'));
+  }
+}
+function closeReplay() {
+  if (!viewing) return;
+  viewing = null;
+  stopReplayAudio();
+  if (replayMesh) replayGeometry(activeVehicleCfg, activeVehicleCfg.useGlb, true);
+  replayMesh = false;
+  uploadWorld(); casse.majTable(); ENV.tick = 0;
+  sound.setMuted(replayMuted);
+  keys.clear(); pointers.clear(); last = 0;
+  window.__wxReplayClosed?.();
+  markHud();
+}
+function startReplay(clip = tape.clip) {
+  if (!clip) return false;
+  if (viewing) closeReplay();
+  const v = new IncidentViewer(clip, crash, casse);
+  v.dirty = true;
+  v.silent = sound.muted && !window.__wxSearch;
+  viewing = v;
+  replayMuted = sound.muted;
+  try {
+    v.otherBuild = JSON.stringify(v.cfg.attachments) !== JSON.stringify(activeVehicleCfg.attachments) ||
+        v.cfg.vehicleId !== activeVehicleCfg.vehicleId;
+    keys.clear(); pointers.clear();
+    try { sound.start(); sound.setMuted(true); } catch {}
+    coach.init().catch(() => {});
+    ENV.tick = 0;
+    markHud();
+    return true;
+  } catch(e) { closeReplay(); throw e; }
+}
+// Reframe the recorded world without moving bodies or rerunning collisions.
+// Keep the recorded edits independent of the amount downloaded so far.
+function replayCamera(v,f,aspect) {
+  let angle=v.angle;
+  if(!angle) {
+    let cut=0;
+    while(cut+1<v.cuts.length && v.cuts[cut+1]<=v.elapsed)cut++;
+    angle=[1,3,4,2][Math.floor((v.elapsed-v.cuts[cut])/3.4)%4];
+  }
+  v.visibleAngle=angle;
+  if(angle===1) {
+    const tanY=Math.max(f.cam.tanY,f.cam.tanX/aspect);
+    return {...f.cam,tanY,tanX:tanY*aspect};
+  }
+  const [s,d,y]=f.dyn?f.hero.slice(2,5):[f.p.s,f.p.d,f.ground.y+.7];
+  const road=world.road.at(s,{}), sn=Math.sin(road.th),cs=Math.cos(road.th);
+  const x=road.x+cs*d-world.origin.x,z=road.z-sn*d-world.origin.z;
+  const side=v.viewSide??=(d>0?-1:1), height=Math.max(.8,y);
+  const [ahead,across,up]=angle===2?[-8,side*1.3,3.1]:
+    angle===3?[3.8,side*8.5,3.6]:[-3,side*2,15];
+  const pos=[x+sn*ahead+cs*across,height+up,z+cs*ahead-sn*across];
+  const dir=v3.norm([x-pos[0],height-pos[1],z-pos[2]]);
+  const r=v3.norm([dir[2],0,-dir[0]]),u=v3.cross(dir,r);
+  const tanY=Math.max(.58,.45/aspect);
+  return {pos,r,u,f:dir,tanX:tanY*aspect,tanY};
+}
+function showReplay(dt) {
+  const v = viewing;
+  const refresh = v.advance(v.frame ? dt : 0, playReplayAudio) || v.dirty;
+  const f = v.frame;
+  if (v.glb !== f.glb && (v.otherBuild || replayMesh || f.glb !== heroGLB)) {
+    replayMesh = true;
+    replayGeometry(v.cfg, f.glb);
+  }
+  v.glb = f.glb;
+  const live = [world,crash,casse,cam,time,activeVehicleCfg];
+  const oldVP = vp.slice();
+  try {
+    world = v.world; crash = v.crash; casse = v.casse;
+    time = f.time; activeVehicleCfg = v.cfg;
+    const aspect = canvas.width/canvas.height;
+    cam = replayCamera(v,f,aspect);
+    const tanY=cam.tanY;
+    crash.camRef = cam;
+    perspective(proj,2*Math.atan(tanY),aspect,.4,26000);
+    viewFromBasis(view,cam.r,cam.u,cam.f,cam.pos);
+    mul4(vp,proj,view);
+    if (refresh) { uploadWorld(); casse.majTable(); v.dirty = false; }
+    if (ENV.tick >= 2) ENV.tick = f.envTick;
+    render(f);
+  } finally {
+    [world,crash,casse,cam,time,activeVehicleCfg] = live;
+    vp.set(oldVP);
+  }
+}
+const replay = {
+  onSegment(handler) { tape.useCompact();tape.onSegment=handler; },
+  refresh: markHud,
+  get viewer() { return viewing; },
+  get available() { return !!(tape.saved || (tape.live && tape.ring.length>1)); },
+  get clip() { return viewing?.clip || tape.clip; },
+  play: startReplay, close: closeReplay,
+  angle(index) {
+    if(!viewing || !Number.isInteger(index) || index<0 || index>4) return;
+    viewing.angle=index; viewing.viewSide=null; viewing.dirty=true; ENV.tick=0;markHud();
+  },
+  toggle() {
+    if (!viewing) return;
+    if (!viewing.clip.loading && viewing.elapsed >= viewing.duration) this.seek(0);
+    viewing.paused = !viewing.paused;
+    if (viewing.paused) stopReplayAudio();
+    markHud();
+  },
+  seek(ratio) {
+    if (!viewing || !Number.isFinite(ratio)) return;
+    try {
+      stopReplayAudio();
+      viewing.seek(ratio); viewing.dirty = true; ENV.tick = 0; markHud();
+    } catch {
+      closeReplay();
+      window.__wxReplayError?.('回放无法读取，已退出');
+    }
+  },
+  mute() {
+    if (!viewing) return;
+    viewing.silent = !viewing.silent;
+    if (viewing.silent) stopReplayAudio();
+    else { sound.start(); sound.ctx?.resume?.(); }
+    markHud();
+  },
+  encode: encodeIncident, decode: decodeIncident
+};
+
 // --- boucle ---
 function tick(dt) {
   resize();
+  if (viewing) {
+    try { showReplay(dt); }
+    catch (e) {
+      console.warn('[Replay] invalid frame', e);
+      closeReplay();
+      window.__wxReplayError?.('回放无法读取，已退出');
+    }
+    return;
+  }
+  if (garageShowcase.active) {
+    garageShowcase.render(dt, canvas, heroMesh, activeVehicleCfg, noiseTex, emptyVao);
+    window.__onAfterFinalRender?.(gl, canvas);
+    return;
+  }
   // >>> SETTLEMENT 结算界面期间停止局内自动重开，循环播放慢镜视频（或无录像时保持慢速环绕背景）
   if ((settlement && settlement.isOpen) || (window.__wxHudIsPaused && window.__wxHudIsPaused())) {
     if (settlement && settlement.hasVideoLoop) return;
@@ -1145,6 +1419,8 @@ function tick(dt) {
   }
   // <<< SETTLEMENT
   // >>> CRASH ralenti : le temps du jeu ralentit, pas l'horloge
+  tape.begin(dt, crash.on && !menu?.isOpen && !garageShowcase.active &&
+    (!window.__wxHudCanEndRound || window.__wxHudCanEndRound()));
   const dtReel = dt; dt = crash.scaleDt(dt);
   // <<< CRASH
   if (menu) {
@@ -1177,7 +1453,7 @@ function tick(dt) {
     remisesVues = crash.stats.remises || 0;
   } else {
     coach.update(dtReel, world.p, input);
-    if (settlement) settlement.noteGameplayFrame(dtReel, crash, canvas, sound);
+    if (settlement && !window.__wxSearch) settlement.noteGameplayFrame(dtReel, crash, canvas, sound);
     // >>> SONS répliques liées aux crashs
     if (crash.stats.remises !== remisesVues) { remisesVues = crash.stats.remises; coach.onReset(); }
     // <<< SONS
@@ -1209,7 +1485,7 @@ function loop(now) {
   if (document.hidden) { last = now; return; }
   const ms = last ? now - last : 16.7;
   last = now;
-  adapt(ms);
+  if (!garageShowcase.active) adapt(ms);
   try {
     tick(Math.min(0.05, ms / 1000));
     if (!firstFrameLogged) { firstFrameLogged = true; console.log('[LowSun] first frame:', (performance.now() - T0).toFixed(0) + 'ms'); }
@@ -1217,7 +1493,15 @@ function loop(now) {
   if (fpsBox) { fAcc += ms; fN++; if (fAcc > 500) { fpsBox.textContent = `${(1000 * fN / fAcc).toFixed(0)} 帧/秒 · ${T.scene.w}×${T.scene.h}${LDR ? ' · 8位' : ''}`; fAcc = 0; fN = 0; } }
 }
 
-document.addEventListener('visibilitychange', () => { if (document.hidden) sound.suspend(); else { sound.resume(); last = 0; } });
+document.addEventListener('visibilitychange', () => {
+  if (viewing) {
+    if (document.hidden) { viewing.paused = true; stopReplayAudio(); markHud(); }
+    last = 0;
+    return;
+  }
+  if (document.hidden) { world.unloadTraffic(); sound.suspend(); }
+  else { world.loadTraffic(); sound.resume(); last = 0; }
+});
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); });
 canvas.addEventListener('webglcontextrestored', () => location.reload());
 
@@ -1233,6 +1517,8 @@ initEnv();
 
 // >>> MENU 场景重置与首页控制
 function resetStageState(s0, d0, cruise) {
+  closeReplay(); tape.reset(); replayFinal = false;
+  window.__wxResetReplayShare?.();
   crash.clearAll();
   crash.ts = 1; crash.slowHold = 0; crash.slowRun = 0; crash.fade = 0; crash.fadePhase = 0;
   for (const m of casse.marques.values()) world.palmTable[m.i] = m.v;
@@ -1259,6 +1545,7 @@ function resetStageState(s0, d0, cruise) {
   const a0 = world.road.at(s0, tA);
   cam.heading = a0.th; cam.d = d0; cam.kick = 0; cam.shake = 0;
   world.build(time);
+  world.unloadTraffic(); world.loadTraffic();
   world.stepTraffic(0.016);
   world.stepCross(0.016);
   uploadWorld('tout');
@@ -1326,6 +1613,7 @@ settlement = new SettlementController({
 crash.onRoundEnd = () => {
   if (window.__wxOnRoundEnd) {
     if (window.__wxHudCanEndRound && !window.__wxHudCanEndRound()) return false;
+    replayFinal = true;
     keys.clear();
     pointers.clear();
     crash.fadePhase = 0;
@@ -1398,6 +1686,11 @@ if (startWithMenu) {
 }
 window.__applySceneConfig = (cfg) => { world.applySceneConfig(cfg); world.build(time); uploadWorld('tout'); };
 window.game = {
+  replay,
+  setTrafficPlan(packet) { world.setTrafficPlan(packet); world.build(time); uploadWorld('tout'); },
+  unloadTraffic() { world.unloadTraffic(); },
+  loadTraffic() { world.loadTraffic(); },
+  getTrafficStats() { return world.trafficStats; },
   world,
   cam,
   gl,
@@ -1412,29 +1705,39 @@ window.game = {
   startGesture: gesture,
   applyHeroBuild,
   getActiveVehicleConfig: () => activeVehicleCfg,
-  setGarageShowcase(on, restoreCruise = 21) {
-    garageShowcase.active = !!on;
+  setGarageShowcase(on, restoreCruise = 21, layout) {
     if (on) {
-      garageShowcase.pauseSpin = 0;
+      garageShowcase.open(layout || {
+        screenWidth: canvas.width, screenHeight: canvas.height,
+        bottom: canvas.height * .54, deck: canvas.height * .48, header: canvas.height * .17,
+      });
       world.p.v = 0;
       world.cruise = 0;
       crash.setMode(false);
-    } else if (world.cruise === 0) {
-      world.cruise = restoreCruise || 21;
-      world.p.v = Math.max(world.p.v, world.cruise * 0.7);
+      if (!heroMesh.ready || !activeVehicleCfg.useGlb) applyHeroBuild(activeVehicleCfg);
+    } else {
+      garageShowcase.close();
+      if (world.cruise === 0) {
+        world.cruise = restoreCruise || 21;
+        world.p.v = Math.max(world.p.v, world.cruise * 0.7);
+      }
     }
   },
   rotateShowcase(dxPx) {
-    garageShowcase.targetYaw += dxPx * 0.011;
-    garageShowcase.pauseSpin = 2.6;
+    garageShowcase.drag(dxPx);
   },
+  inspectCoachKit(part, closeUp) {
+    if (garageShowcase.active && activeVehicleCfg.vehicleId === 'santana_coach') garageShowcase.inspect(part, closeUp);
+  },
+  get inspectedCoachKit() { return garageShowcase.active && garageShowcase.detail; },
   spawnGarageUpgradeSparks,
   triggerFuelBlast() {
+    if (viewing) return { ok: false, reason: 'replay' };
     if (!crash.on) return { ok: false, reason: 'safe_mode' };
     const res = playerHp.consumeBlast();
     if (!res.ok) return res;
     const blast = crash.triggerFuelBlast(res.radiusM, res.forceMult);
-    if (typeof wx !== 'undefined' && typeof wx.vibrateShort === 'function') {
+    if (!garage.state.driver.noBuzz && typeof wx !== 'undefined' && typeof wx.vibrateShort === 'function') {
       try { wx.vibrateShort({ type: 'heavy' }); } catch {}
     }
     return { ...res, victims: blast.victims };
@@ -1442,7 +1745,7 @@ window.game = {
   restartRound(stage, mode) {
     const st = stage || (menu && menu.selectedStage) || { s0: 40, d0: 1.95, cruise: 21 };
     const md = mode || 'crash';
-    garageShowcase.active = false;
+    garageShowcase.close();
     window.__input = null;
     keys.clear();
     pointers.clear();
@@ -1456,7 +1759,7 @@ window.game = {
     score.remVues = crash.stats.remises || 0;
     remisesVues = crash.stats.remises || 0;
     sound.voixOn = Q.get('voix') !== '0';
-    sound.setMuted(false);
+    sound.setMuted(!!garage.state.driver.mute);
     userActive = false;
     gesture();
     return cfg;
@@ -1479,7 +1782,9 @@ if (CAP) {
   const coreProgs = Object.values(P);
   const waitReady = () => {
     try {
-      if (coreProgs.every(pr => pr.ready())) {
+      const ready = coreProgs.filter(pr => pr.ready()).length;
+      window.__wxBootProgress?.(gl, canvas, ready === coreProgs.length ? null : ready / coreProgs.length);
+      if (ready === coreProgs.length) {
         console.log('[LowSun] shaders ready:', (performance.now() - T0).toFixed(0) + 'ms');
         hint.textContent = driveHint;
         requestAnimationFrame(loop);

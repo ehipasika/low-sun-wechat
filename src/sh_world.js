@@ -1,4 +1,5 @@
 // Sol (route, promenade, plage, côté ville), mer et ciel.
+import { PAINT, ASPHALT, PAINT_WEAR, PAVING, CURB_LENGTH } from './road_decals.js';
 import { HEAD, COMMON } from './sh_common.js';
 
 export const STRIP_VS = HEAD + `
@@ -41,13 +42,31 @@ vec3 oceanShade(vec3 P, vec3 I, float shallow, float foam){
 }
 `;
 
-export const ROAD_FS = HEAD + COMMON + `
+// Packed roadside material. Schlick Fresnel, GGX distribution and Smith
+// masking use the same irradiance scale as the existing strip lighting.
+const ROADSIDE = `
+uniform sampler2D uRoadside;
+uniform float uRoadHalf;
+vec3 streetLight(vec4 mat, vec3 N, vec3 T, vec3 B, vec3 V, float metal, float light, float ao){
+  vec2 xy = (mat.gb * 255.0 - 128.0) / 127.0;
+  N = normalize(T*xy.x + B*xy.y + N*sqrt(max(0.001,1.0-dot(xy,xy))));
+  vec3 H = normalize(V+uSunDir);
+  float nl = sat(dot(N,uSunDir)), nv = max(.02,dot(N,V)), nh = sat(dot(N,H));
+  float a = mat.a*mat.a, k = .5*a, den = nh*nh*(a*a-1.)+1.;
+  float spec = a*a / max(.0001,4.*den*den*mix(nl,1.,k)*mix(nv,1.,k));
+  vec3 base = vec3(1.,.94,.83)*pow(mat.r,2.2);
+  vec3 F = mix(mix(vec3(.04),base,metal),vec3(1.),pow(1.-sat(dot(H,V)),5.));
+  return SUN_E*nl*light*(base*(1.-metal)*(1.-F)+F*spec) + ambient(N)*ao*base;
+}
+`;
+
+export const ROAD_FS = HEAD + COMMON + ROADSIDE + ASPHALT + PAINT_WEAR + `
 in vec3 vPos;
 in vec3 vSDT;
 uniform vec4 uHero;
+uniform sampler2D uRoadInk;
+uniform vec3 uStrip;
 out vec4 o;
-float lineAA(float x, float hw, float fw){ return 1.0 - smoothstep(hw - fw, hw + fw, abs(x)); }
-float rectAA(vec2 p, vec2 h, vec2 fw){ vec2 a = 1.0 - smoothstep(h - fw, h + fw, abs(p)); return a.x * a.y; }
 void main(){
   float s = vSDT.x, d = vSDT.y;
   vec3 toF = vPos - uCam;
@@ -59,32 +78,9 @@ void main(){
   float fwd = max(fwidth(d), 1e-4), fws = max(fwidth(s), 1e-4);
 
   float stretch = 1.0 + uSpeed * 0.10;
-  float patches = fbm(vec2(d * 0.22, s * 0.05));
-  float grain = vnoise(vec2(d * 11.0, s * 11.0 / stretch));
-  float grain2 = vnoise(vec2(d * 37.0 + 5.0, s * 37.0 / stretch));
-  vec3 alb = vec3(0.052, 0.049, 0.046) * (0.78 + 0.44 * patches) * (0.86 + 0.28 * grain);
-  float lane = abs(d);
-  float lc = mod(lane - 0.2, 3.65);
-  float track = exp(-pow((abs(lc - 1.82) - 0.82) / 0.32, 2.0));
-  alb *= 1.0 + 0.25 * track;
-  float gloss = sat(0.50 + 0.35 * track - 0.3 * (grain2 - 0.5));
-  float seam = 1.0 - smoothstep(0.010, 0.028 + fwd, abs(vnoise(vec2(d * 0.33 + 3.0, s * 0.11)) - 0.5));
-  alb *= 1.0 - 0.45 * seam;
-  alb *= 1.0 - 0.20 * exp(-pow((lc - 1.82) / 0.35, 2.0)) * smoothstep(0.3, 0.7, vnoise(vec2(d * 0.2, s * 0.03)));
-
-  float sgn = d < 0.0 ? 7.0 : 0.0;
-  vec3 pr = hash32(vec2(floor(lane / 3.65) + sgn, floor(s / 11.0)));
-  vec2 pq = vec2(mod(lane, 3.65), mod(s, 11.0)) - vec2(0.9 + pr.y * 1.9, 2.5 + pr.z * 6.0);
-  float repair = step(0.84, pr.x) * rectAA(pq, vec2(0.5 + pr.z * 0.8, 1.2 + pr.y * 2.4), vec2(fwd, fws)) * step(lane, 7.1);
-  alb = mix(alb, alb * 0.62 + vec3(0.003), repair * 0.9);
-  gloss = mix(gloss, gloss * 0.65, repair);
-  float crack = (1.0 - smoothstep(0.0, 0.010 + fwd * 0.6, abs(vnoise(vec2(d * 0.9 + 7.0, s * 0.5)) - 0.5))) * smoothstep(0.50, 0.68, vnoise(vec2(d * 0.11, s * 0.07)));
-  alb *= 1.0 - 0.5 * crack;
-  vec3 kr = hash32(vec2(floor(lane / 3.65) + sgn, floor(s / 37.0) + 11.0));
-  float ks = fract(s / 37.0);
-  float kx = mod(lane, 3.65) - (1.3 + kr.y) - (ks - 0.5) * (kr.z - 0.5) * 1.6;
-  float skid = step(0.70, kr.x) * (lineAA(kx - 0.72, 0.10, fwd) + lineAA(kx + 0.72, 0.10, fwd)) * smoothstep(0.15, 0.40, ks) * (1.0 - smoothstep(0.55, 0.90, ks)) * step(lane, 7.0);
-  alb *= 1.0 - 0.42 * skid * (0.6 + 0.4 * grain);
+  float lane = abs(d), gloss, grain, grain2;
+  vec3 alb;
+  asphaltSurface(s,d,stretch,fwd,fws,alb,gloss,grain,grain2);
   float mk = floor((s + 13.0) / 53.0);
   float ms = mod(s + 13.0, 53.0) - 26.5;
   float md = mix(1.6, 5.9, hash11(mk)) * (hash11(mk + 0.5) > 0.5 ? 1.0 : -1.0);
@@ -96,29 +92,44 @@ void main(){
   alb = mix(alb, vec3(0.055), cover * smoothstep(0.30 - fwr, 0.30 + fwr, mr));
   gloss = mix(gloss, 0.85, cover);
   // caniveau en béton le long des bordures, avec ses grilles
-  float gut = smoothstep(7.16 - fwd, 7.16 + fwd, lane);
+  float gut = smoothstep(-.44 - fwd, -.44 + fwd, lane-uRoadHalf);
   vec3 gcol = vec3(0.19, 0.18, 0.165) * (0.82 + 0.36 * grain) * (1.0 - 0.3 * lineAA(mod(s, 3.0) - 1.5, 0.012, fws));
-  float grate = rectAA(vec2(lane - 7.38, mod(s, 40.0) - 20.0), vec2(0.16, 0.34), vec2(fwd, fws));
-  gcol = mix(gcol, vec3(0.02) + 0.05 * step(0.5, fract(s * 13.0)) * (1.0 - sat(fws * 10.0)), grate);
+  vec2 drainXY = vec2(mod(s,40.)-20.,lane-uRoadHalf+.22);
+  float grate = rectAA(drainXY,vec2(.4,.17),vec2(fws,fwd))*(1.-smoothstep(.10,.42,fwr));
   alb = mix(alb, gcol, gut);
 
-  // marquages
-  float wear = 0.50 + 0.50 * smoothstep(0.22, 0.7, vnoise(vec2(d * 3.0, s * 0.9)));
-  float fwm = fwd * 0.8;
-  float yel = max(lineAA(d - 0.17, 0.06, fwm), lineAA(d + 0.17, 0.06, fwm));
-  float ph = mod(s, 12.0);
-  float dash = smoothstep(0.0, fws, ph) * (1.0 - smoothstep(3.0, 3.0 + fws, ph));
-  dash = mix(dash, 0.25, sat(fws / 8.0));
-  float wht = lineAA(lane - 3.65, 0.065, fwm) * dash;
-  float edge = lineAA(lane - 6.95, 0.07, fwm) * 0.95;
-  float cs = mod(s + 240.0, 480.0) - 240.0;
-  float zb = (1.0 - smoothstep(1.9, 1.9 + fws, abs(cs))) * (1.0 - smoothstep(7.0, 7.1, lane));
-  zb *= 1.0 - smoothstep(0.25 - fwd / 1.2, 0.25 + fwd / 1.2, abs(fract(d / 1.2) - 0.5));
-  zb *= 1.0 - sat(fwd / 0.9) * 0.6;
-  alb = mix(alb, vec3(0.50, 0.33, 0.045), yel * wear * 0.92);
-  alb = mix(alb, vec3(0.50, 0.49, 0.46), max(max(wht, edge), zb * 0.9) * wear);
-  float paint = max(yel, max(wht, max(edge, zb)));
-  gloss = mix(gloss, 0.75, paint * 0.6);
+  // Road-space decals. Apply before shadows, surface reflections and haze.
+  float period = ${PAINT.period.toFixed(1)}, run = ${PAINT.dash.toFixed(1)};
+  float hw = ${PAINT.line/2}, border = uStrip.x - .65;
+  float cs = mod(s + .5*uStrip.z, uStrip.z) - .5*uStrip.z;
+  float junction = step(.5*uJct,s)*step(abs(mod(s+.5*uJct,uJct)-.5*uJct),.45*uStrip.z);
+  float offset = junction*6.25;
+  float outside = abs(cs)-offset;
+  float approach = -cs*sign(d)-offset;
+  float openRoad = smoothstep(3.3-fws,3.3+fws,outside);
+  float dash = lineAA(mod(s+period*.5-run*.5,period)-period*.5,run*.5,fws);
+  dash = mix(dash,run/period,sat(fws/period));
+  float yel = lineAA(lane-.17,hw,fwd)*openRoad;
+  float divider = lineAA(lane-uStrip.y,hw,fwd);
+  float edge = lineAA(lane-border,hw,fwd);
+  float wht = max(edge,divider*max(dash,step(0.,approach)*step(approach,28.)))*openRoad;
+  float stopBar = lineAA(approach-3.25,${PAINT.stop/2},fws)*step(.18,lane)*step(lane,border);
+  float stripe = lineAA(mod(d,.9)-.45,${PAINT.zebra/2},fwd);
+  float zebra = lineAA(outside,${(PAINT.crossing/2).toFixed(1)},fws)*step(lane,border)*mix(stripe,.5,sat(fwd*2.));
+  wht = max(wht,max(stopBar,zebra));
+  // Mirror both axes for the oncoming approach. One sample only inside a stamp.
+  float diamond = step(20.,approach);
+  vec2 uv = vec2((mod(lane,uStrip.y)-.5*uStrip.y)/1.65,
+                 (mix(13.,25.,diamond)-approach)/mix(4.5,3.2,diamond))+.5;
+  if(all(lessThan(abs(uv-.5),vec2(.5))) && lane<border) {
+    float footprint = max(fwd*19.,fws*18.);
+    float mask = textureLod(uRoadInk,vec2((uv.x+diamond)*.25,uv.y),clamp(log2(footprint),0.,2.)).r;
+    wht = max(wht,mask*(1.-smoothstep(5.,16.,footprint)));
+  }
+  float wear = max(yel,wht)>0. ? paintWear(vec2(s,d),fwr) : 0.;
+  alb = mix(alb, vec3(.55,.33,.035), yel*wear);
+  alb = mix(alb, vec3(.54,.53,.49), wht*wear);
+  gloss = mix(gloss,.75,max(yel,wht)*wear*.6);
 
   // ombres
   float shP = palmShadow(vec2(s, d), 0.0, sunL, tEl);
@@ -147,6 +158,13 @@ void main(){
   float speck = step(0.90, ntex(vec2(d, s / stretch) * 41.0).b);
   col += SUN_E * (pow(nh, 90.0) * 1.3 + pow(nh, 22.0) * 0.26) * gloss * vis * (0.25 + 0.75 * pow(1.0 - ndv, 2.0)) * (1.0 + 0.7 * speck);
 
+  if(grate>0.){
+    vec4 m = textureLod(uRoadside,drainXY/vec2(.8,.34)+.5,max(0.,log2(max(fws*160.,fwd*188.))));
+    vec3 iron = streetLight(m,vec3(0.,1.,0.),vec3(sn,0.,c),sign(d)*vec3(c,0.,-sn),
+      V,.67*smoothstep(.18,.27,m.r),vis,ao);
+    col = mix(col,iron,grate);
+  }
+
   // 骑楼港风霓虹在北侧沥青路面的微弱反光
   float neonRoad = smoothstep(-2.0, -7.2, d) * gloss * (0.55 + 0.45 * sin(s * 0.14));
   vec3 nA = dot(uNeonA, uNeonA) > 0.001 ? uNeonA : vec3(0.55, 0.08, 0.08);
@@ -161,7 +179,36 @@ void main(){
 }
 `;
 
-export const RIGHT_FS = HEAD + COMMON + OCEAN + `
+// Reuse the noise sampler. The pixel footprint fades both grout and colour
+// variation before individual stones become subpixel at grazing angles.
+const PAVING_GLSL = ROADSIDE + `
+vec3 curbLight(float s, float d, float th, float y, vec2 pixel, vec3 N, vec3 V, float vis){
+  vec3 T = vec3(sin(th),0.,cos(th));
+  vec3 across = sign(d)*vec3(T.z,0.,-T.x);
+  bool face = N.y<.5;
+  float t = face ? .22*clamp(y/.16,0.,1.) : .26+.48*(abs(d)-uRoadHalf)/.37;
+  vec3 B = face ? vec3(0.,1.,0.) : across;
+  float bevel = face ? smoothstep(.145,.16,y) : 1.-smoothstep(0.,.015,abs(d)-uRoadHalf);
+  N = normalize(N + (face ? B : -B)*bevel*.65);
+  vec4 m = textureLod(uRoadside,vec2(s/${CURB_LENGTH},t),max(0.,log2(max(pixel.x*${(128/CURB_LENGTH).toFixed(1)},pixel.y*88.))));
+  return streetLight(m,N,T,B,V,0.,vis,.72+.28*smoothstep(.0,.1,y));
+}
+
+vec2 paving(vec2 metres, vec2 pixel, vec2 size) {
+  vec2 uv = metres / size;
+  vec2 edge = abs(fract(uv + 0.5) - 0.5) * size;
+  vec2 band = abs(fract(uv * 0.25 + 0.5) - 0.5) * size * 4.0;
+  vec2 line = 1.0 - smoothstep(vec2(0.0), pixel + 0.017, edge);
+  vec2 trim = 1.0 - smoothstep(vec2(0.0), pixel + 0.065, band);
+  vec2 coverage = (line + 0.36 * trim) * (0.017 / (0.017 + pixel));
+  vec2 span = pixel / size;
+  float fade = smoothstep(0.15, 0.85, max(span.x, span.y));
+  float tone = textureLod(uNoise, (floor(uv) + 0.5) / 256.0, 0.0).g;
+  return vec2(mix(tone, 0.5, fade), max(coverage.x, coverage.y) * (1.0 - fade));
+}
+`;
+
+export const RIGHT_FS = HEAD + COMMON + OCEAN + PAVING_GLSL + `
 in vec3 vPos;
 in vec3 vSDT;
 out vec4 o;
@@ -177,24 +224,19 @@ void main(){
   float tEl = sunTanEl();
   float cosEl = length(uSunDir.xz);
   float fwd = max(fwidth(d), 1e-4), fws = max(fwidth(s), 1e-4);
+  vec2 pixel = vec2(fws, max(fwd,fwidth(vPos.y)));
   vec3 col;
   if (d < 19.62) {
     vec3 alb;
     float y = max(vPos.y, 0.0);
-    if (d < 7.97) {
-      alb = vec3(0.30, 0.285, 0.27) * (0.8 + 0.4 * vnoise(vec2(s * 2.0, d * 9.0 + vPos.y * 30.0)));
-      alb *= mix(0.55, 1.0, smoothstep(0.02, 0.12, vPos.y));
+    if (d < uRoadHalf+.37) {
+      alb = vec3(.3);
     } else {
       // 广州沿江长堤花岗岩麻石条石铺装
-      float rowIdx = floor((d - 7.95) / 1.2);
-      vec2 uv = vec2((d - 7.95) / 1.2, (s + mod(rowIdx, 2.0) * 1.2) / 2.4);
-      vec2 cell = floor(uv), f = fract(uv);
-      float tone = texture(uNoise, (cell + 0.5) / 256.0).g;
-      float jx = smoothstep(0.0, 0.008 + fwd / 1.2, min(f.x, 1.0 - f.x));
-      float jy = smoothstep(0.0, 0.008 + fws / 2.4, min(f.y, 1.0 - f.y));
-      float joint = (1.0 - min(jx, jy)) * (1.0 - sat(max(fwd, fws) / 0.9));
+      vec2 stone = paving(vec2(s, d - uRoadHalf - .35), vec2(fws, fwd), vec2(${PAVING.width}, ${PAVING.depth}));
+      float tone = stone.x;
       alb = vec3(0.42, 0.405, 0.385) * (0.91 + 0.16 * tone) * (0.88 + 0.22 * fbm2(vec2(d * 0.6, s * 0.25)));
-      alb *= 1.0 - 0.24 * joint;
+      alb *= 1.0 - 0.24 * stone.y;
       float far = sat(max(fwd, fws) * 1.6);
       float bord = max(1.0 - smoothstep(8.56 - fwd, 8.56 + fwd, d), smoothstep(18.30 - fwd, 18.30 + fwd, d));
       alb = mix(alb, vec3(0.33, 0.315, 0.295) * (0.9 + 0.2 * tone), bord * 0.85);
@@ -224,12 +266,13 @@ void main(){
       alb = mix(alb, vec3(0.42, 0.40, 0.37), 1.0 - smoothstep(0.14, 0.14 + fwp, dp));
       alb = mix(alb, grass, 1.0 - smoothstep(0.0, fwp, dp));
     }
+    float voie;
     // >>> CARREFOUR 十字路口过街沥青与斑马线（衔接海珠桥）
     {
       float jct = uJct > 1.0 ? uJct : 960.0;
       float halfJ = jct * 0.5;
       float cj = mod(s + halfJ, jct) - halfJ;
-      float voie = (1.0 - smoothstep(5.15, 5.45, abs(cj))) * step(halfJ, s);
+      voie = (1.0 - smoothstep(5.15, 5.45, abs(cj))) * step(halfJ, s);
       if (voie > 0.0) {
         vec3 asph = vec3(0.052, 0.049, 0.046) * (0.80 + 0.40 * vnoise(vec2(s * 1.7, d * 1.7))) * (0.86 + 0.28 * ntex(vec2(s, d) * 2.5).r);
         float med = (1.0 - smoothstep(0.05, 0.05 + fws, abs(cj))) * step(0.5, fract(d / 6.0)) * step(9.0, d);
@@ -244,7 +287,8 @@ void main(){
     float ndl = max(dot(Ng, uSunDir), 0.0);
     col = alb * (SUN_E * ndl * vis * visH + ambient(Ng) * (0.55 + 0.45 * visH));
     vec3 Hh = normalize(V + uSunDir);
-    col += SUN_E * pow(max(dot(Ng, Hh), 0.0), 60.0) * 0.12 * vis * step(7.97, d);
+    col += SUN_E * pow(max(dot(Ng, Hh), 0.0), 60.0) * 0.12 * vis * step(uRoadHalf+.37, d);
+    if(d<uRoadHalf+.37)col=mix(curbLight(s,d,vSDT.z,y,pixel,Ng,V,vis*visH),col,voie);
   } else if (vPos.y > -1.82) {
     // 珠江垂直花岗岩条石防洪堤立面（近水处浸湿变深）
     float wetW = 1.0 - smoothstep(-1.75, -0.95, vPos.y);
@@ -264,7 +308,9 @@ void main(){
 }
 `;
 
-export const LEFT_FS = HEAD + COMMON + `
+export const LEFT_FS = HEAD + COMMON + PAVING_GLSL + `
+uniform sampler2D uFlowRoad;
+uniform vec2 uFlowSpan;
 in vec3 vPos;
 in vec3 vSDT;
 out vec4 o;
@@ -279,23 +325,23 @@ void main(){
   vec2 sunL = sunLocal(vSDT.z);
   float tEl = sunTanEl();
   float fwd = max(fwidth(d), 1e-4), fws = max(fwidth(s), 1e-4);
+  vec2 pixel = vec2(fws, max(fwd,fwidth(vPos.y)));
   float cs = abs(mod(s + 240.0, 480.0) - 240.0);
   float street = 1.0 - smoothstep(6.6, 7.0, cs);
+  if (uFlowSpan.x > 0.0 && -d < 128.0 && (uFlowSpan.y > 0.5 || (s >= 0.0 && s < uFlowSpan.x))) {
+    float mark = texture(uFlowRoad, vec2(fract(s/uFlowSpan.x), -d/128.0)).r;
+    street = max(street, smoothstep(.25, .75, mark));
+  }
   float a = -d;
   vec3 alb;
-  if (a < 7.97) {
-    alb = vec3(0.30, 0.285, 0.27) * (0.8 + 0.4 * vnoise(vec2(s * 2.0, d * 9.0 + vPos.y * 30.0)));
-    alb *= mix(0.55, 1.0, smoothstep(0.02, 0.12, vPos.y));
+  if (a < uRoadHalf+.37) {
+    alb = vec3(.3);
   } else if (a < 14.3) {
     // 骑楼廊下水磨石 / 阶砖人行道
-    vec2 uv = vec2(a - 7.95, s) / 0.85;
-    vec2 cell = floor(uv), f = fract(uv);
-    float tone = texture(uNoise, (cell + 0.5) / 256.0).b;
-    float jx = smoothstep(0.0, 0.018 + fwd / 0.85, min(f.x, 1.0 - f.x));
-    float jy = smoothstep(0.0, 0.018 + fws / 0.85, min(f.y, 1.0 - f.y));
-    float joint = (1.0 - min(jx, jy)) * (1.0 - sat(max(fwd, fws) / 0.9));
-    alb = vec3(0.36, 0.345, 0.325) * (0.86 + 0.22 * tone) * (0.84 + 0.30 * fbm2(vec2(d * 0.6, s * 0.25)));
-    alb *= 1.0 - 0.36 * joint;
+    vec2 stone = paving(vec2(s, a - uRoadHalf - .35), vec2(fws, fwd), vec2(${PAVING.width}, ${PAVING.depth}));
+    float tone = stone.x;
+    alb = vec3(0.42, 0.405, 0.385) * (0.91 + 0.16 * tone) * (0.84 + 0.30 * fbm2(vec2(d * 0.6, s * 0.25)));
+    alb *= 1.0 - 0.30 * stone.y;
     alb *= mix(1.0, 0.72, smoothstep(8.9, 10.2, a));
   } else {
     float lot = vnoise(vec2(s * 0.035, d * 0.035));
@@ -308,6 +354,7 @@ void main(){
   float visH = 1.0 - heroShadow(vec2(s, d), vPos.y, sunL, tEl);      // CASSE : ombre de la voiture du joueur sur le trottoir
   float ndl = max(dot(Ng, uSunDir), 0.0);
   vec3 col = alb * (SUN_E * ndl * vis * visH + ambient(Ng) * (0.55 + 0.45 * visH));
+  if(a<uRoadHalf+.37)col=mix(curbLight(s,d,vSDT.z,vPos.y,pixel,Ng,V,vis*visH),col,street);
   o = enc(applyHaze(col, I, dist), 1.0);
 }
 `;

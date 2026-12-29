@@ -176,7 +176,7 @@ export class SettlementController {
           </div>
 
           <div class="st-coach-quote" id="st-coach-quote">
-            <b>老广教练定责评语</b>
+            <b>冧SIR 定责评语</b>
             <p id="st-coach-text"></p>
           </div>
 
@@ -792,7 +792,7 @@ export class SettlementController {
       ctx.fillText(r.autos > 0 ? `• 碰撞损毁社会车辆 ×${r.autos} 辆` : '• 本局未撞毁沿街设施（仅车辆自毁拖车）', 76, 1112);
     }
 
-    // 老广教练定责评语
+    // 冧SIR 定责评语
     const quote = this.bestReplayQuote || this.lastCoachQuote || '咁样揸车法，保险公司见到你都连夜卷铺盖走人！';
     ctx.fillStyle = 'rgba(255,212,59,0.08)';
     roundRectPath(ctx, 54, 1222, W - 108, 124, 12);
@@ -803,7 +803,7 @@ export class SettlementController {
 
     ctx.fillStyle = '#ffd43b';
     ctx.font = '700 20px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
-    ctx.fillText('老广教练定责评语：', 76, 1258);
+    ctx.fillText('冧SIR 定责评语：', 76, 1258);
     ctx.fillStyle = '#f8fafc';
     ctx.font = '600 23px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
     const qLines = wrapTextLines(ctx, quote, W - 156).slice(0, 2);
@@ -869,7 +869,7 @@ export class SettlementController {
     const grade = computeGrade(r.pts);
     const quote = this.bestReplayQuote || this.lastCoachQuote || '一念遵章平安路，一脚油门赔偿榜！';
     const mediaLabel = kind === 'video' ? '车祸精彩慢镜头视频' : '车祸定损赔偿单';
-    return `【文明驾驶.车祸警示录 · ${mediaLabel}】我在「${this.stage?.name || '沿江路'}」开出 ${grade.code} 级（${grade.label}），核定赔偿 -¥${fmt(r.pts)}，波及 ${r.autos} 辆车，最高撞击 ${r.maxKmh || 0} km/h！老广教练评语：“${quote}”`;
+    return `【文明驾驶.车祸警示录 · ${mediaLabel}】我在「${this.stage?.name || '沿江路'}」开出 ${grade.code} 级（${grade.label}），核定赔偿 -¥${fmt(r.pts)}，波及 ${r.autos} 辆车，最高撞击 ${r.maxKmh || 0} km/h！冧SIR 评语：“${quote}”`;
   }
 
   async shareToWechat(kind) {

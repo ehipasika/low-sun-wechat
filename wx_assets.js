@@ -194,6 +194,28 @@ export async function fetchLocalFile(relPath, options = {}) {
   return url;
 }
 
+// Hash in the filename keeps old clients on their own animation layout.
+export const COACH_ATLAS_PATH = 'coach/coach_motion-40b11a44e7ae.webp';
+export async function loadCoachAtlas() {
+  const source = await fetchLocalFile(COACH_ATLAS_PATH);
+  const image = wx.createImage();
+  return new Promise((resolve, reject) => {
+    const fail = () => {
+      // A truncated local download must not poison later launches.
+      if (source !== assetUrl(COACH_ATLAS_PATH)) {
+        try { wx.getFileSystemManager().unlinkSync(source); } catch {}
+      }
+      reject(new Error('Coach atlas unavailable'));
+    };
+    image.onload = () => {
+      if (image.width === 1296 && image.height === 864) resolve(image);
+      else fail();
+    };
+    image.onerror = fail;
+    image.src = source;
+  });
+}
+
 export function clearAssetCache() {
   const fs = typeof wx.getFileSystemManager === 'function' ? wx.getFileSystemManager() : null;
   const dir = cacheDirPath();

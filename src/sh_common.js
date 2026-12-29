@@ -7,6 +7,28 @@ precision highp int;
 precision highp sampler2D;
 `;
 
+export const SURFACE_NOISE = `
+float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+float hash21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+vec3 hash32(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yxz + 33.33); return fract((p3.xxy + p3.yzz) * p3.zyx); }
+
+vec4 ntex(vec2 p){ return texture(uNoise, p / 256.0); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return texture(uNoise, (i + f + 0.5) / 256.0).r;
+}
+float fbm(vec2 p){
+  float a = 0.5, s = 0.0;
+  for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.5; }
+  return s / 0.9375;
+}
+float fbm2(vec2 p){ return (vnoise(p) * 0.66 + vnoise(p * 2.07 + vec2(11.0, 5.0)) * 0.34); }
+
+float sat(float x){ return clamp(x, 0.0, 1.0); }
+
+`;
+
 export const COMMON = `
 uniform sampler2D uNoise;     // 256x256 aléatoire, répété, avec mipmaps
 uniform sampler2D uPalmTex;   // 1024x2 : décalage, hauteur, inclinaison, variante de chaque palmier
@@ -35,25 +57,7 @@ const float PI = 3.14159265;
 vec3 getSunE(){ return dot(uSunCol, uSunCol) > 0.001 ? uSunCol : vec3(1.95, 1.36, 0.88); }
 #define SUN_E getSunE()
 
-float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
-float hash21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-vec3 hash32(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yxz + 33.33); return fract((p3.xxy + p3.yzz) * p3.zyx); }
-
-vec4 ntex(vec2 p){ return texture(uNoise, p / 256.0); }
-float vnoise(vec2 p){
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return texture(uNoise, (i + f + 0.5) / 256.0).r;
-}
-float fbm(vec2 p){
-  float a = 0.5, s = 0.0;
-  for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.5; }
-  return s / 0.9375;
-}
-float fbm2(vec2 p){ return (vnoise(p) * 0.66 + vnoise(p * 2.07 + vec2(11.0, 5.0)) * 0.34); }
-
-float sat(float x){ return clamp(x, 0.0, 1.0); }
-
+${SURFACE_NOISE}
 // --- ciel ---
 vec3 skyBase(vec3 d){
   float mu = max(dot(d, uSunDir), 0.0);

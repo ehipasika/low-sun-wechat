@@ -187,6 +187,7 @@ export class Sound {
 
   // Un bruitage ponctuel. sortie : 'monde' (ralentit et s'étouffe avec le jeu) ou 'film'.
   play(nom, { gain = 1, rate = 1, pan = 0, sortie = 'monde', dans = 0 } = {}) {
+    if (this.onReplaySound) this.onReplaySound(nom, gain, rate, pan, sortie, dans);
     const ctx = this.ctx, b = this.buf[nom];
     if (!ctx || !b || (ctx.state && ctx.state !== 'running')) return null;
     const s = ctx.createBufferSource(); s.buffer = b;

@@ -3,9 +3,18 @@
   "appid": "wxa12bedabea2f78a0",
   "projectname": "蝉与摩托车",
   "compileType": "game",
+  "cloudfunctionRoot": "cloudfunctions/",
   "libVersion": "latest",
   "packOptions": {
     "ignore": [
+      { "type": "folder", "value": ".agents" },
+      { "type": "file", "value": "debug.log" },
+      { "type": "file", "value": ".git" },
+      { "type": "file", "value": "src/coach_motion.webp" },
+      {
+        "value": "cloudfunctions",
+        "type": "folder"
+      },
       {
         "value": "Coach_Sound",
         "type": "folder"
@@ -59,7 +68,10 @@
         "type": "file"
       }
     ],
-    "include": []
+    "include": [
+      { "type": "file", "value": "src/coach_lam.png" },
+      { "type": "file", "value": "src/arcade.jpg" }
+    ]
   },
   "setting": {
     "es6": true,

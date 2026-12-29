@@ -369,7 +369,7 @@ export function createDecalAtlas(opts = {}) {
   return canvas;
 }
 
-export function buildJetta95() {
+export function buildJetta95(roofSign = true, decal) {
   const mb = makeMeshBuilder();
   const M = MAT_ID;
 
@@ -695,7 +695,7 @@ export function buildJetta95() {
   // ============================================================================
   // 4. ROOF LIGHTBOX SIGN ("君安驾校 教练车") - Group 0
   // ============================================================================
-  {
+  if (roofSign) {
     const sW = 0.36, sZ0 = -0.13, sZ1 = 0.09, sY0 = Y_ROOF + 0.024, sY1 = Y_ROOF + 0.178;
     // Rubber roof mounting feet
     mb.addBox(-0.26, sY0 - 0.006, -0.02, 0.04, 0.012, 0.075, M.rubber, 0, () => 0.55);
@@ -839,8 +839,6 @@ export function buildJetta95() {
     // Trunk top deck
     mb.addAutoQuad([-xT, yF, zF], [xT, yF, zF], [xT, yR, zR], [-xT, yR, zR], [0, 1, 0], M.paint, 6, 0.99);
     mb.addQuad([xT, yF - 0.025, zF], [-xT, yF - 0.025, zF], [-xT, yR - 0.025, zR], [xT, yR - 0.025, zR], [0, -1, 0], M.under, 6, 0.40);
-    // Mk2 black rubber trunk lip spoiler strip
-    mb.addBox(0, yR + 0.008, zR + 0.02, 0.74, 0.012, 0.024, M.black, 6, () => 0.72);
 
     // Trunk vertical rear panel between taillights (x = -0.455 .. 0.455, y = 0.58 .. 0.875, z = -2.255)
     const zBack = Z_TRUNK_END + 0.005;
@@ -984,6 +982,6 @@ export function buildJetta95() {
     opaque: mb.opaque,
     verre: mb.verre,
     wheels: mb.wheels,
-    decalCanvas: createDecalAtlas(),
+    decalCanvas: roofSign ? createDecalAtlas(decal) : null,
   };
 }

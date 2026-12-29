@@ -1,3 +1,5 @@
+import {mulberry32,trafficCar,pickCar,followingSpeed,gameTraffic} from './traffic_flow.js';
+export {mulberry32,trafficCar,followingSpeed};
 // Le monde : tracé de la route, placement du décor, voiture du joueur, voitures de décor.
 // Tout est déterministe : la même abscisse donne toujours le même décor.
 import { DEFAULT_SCENE_CONFIG, mergeSceneConfig, computeSunDir } from './scene_config.js';
@@ -13,14 +15,6 @@ export const CFG = {
   sunEl: DEFAULT_SCENE_CONFIG.env.sunElDeg * Math.PI / 180,
 };
 
-export function mulberry32(a) {
-  return function () {
-    a |= 0; a = a + 0x6D2B79F5 | 0;
-    let t = Math.imul(a ^ a >>> 15, 1 | a);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 function smooth(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
@@ -39,16 +33,11 @@ export const CAR_PAINTS = [
   [0.36, 0.025, 0.020], [0.42, 0.04, 0.03], [0.35, 0.36, 0.37], [0.025, 0.055, 0.16],
   [0.012, 0.012, 0.014], [0.34, 0.30, 0.22], [0.08, 0.14, 0.08], [0.22, 0.23, 0.25],
 ];
-const CAR_SETS = [
-  { w: 0.26, shape: 0, paints: [1, 1, 0] },             // 广州红的士
-  { w: 0.32, shape: 1, paints: [2, 3, 4, 5, 6, 7] },    // 普桑 / 标致505
-  { w: 0.22, shape: 2, paints: [2, 2, 7, 5, 3] },       // 平头面包车 / 丰田海狮
-  { w: 0.20, shape: 3, paints: [4, 4, 2, 5, 3, 7] },    // 丰田皇冠133 / 公爵王
-];
-function pickCar(r1, r2) {
-  let acc = 0, pick = CAR_SETS[0];
-  for (const s of CAR_SETS) { acc += s.w; if (r1 < acc) { pick = s; break; } }
-  return { shape: pick.shape, paint: pick.paints[Math.floor(r2 * pick.paints.length) % pick.paints.length] };
+export function pedestrianSample(rng, G) {
+  const u0 = rng() * G, zone = rng(), seed = rng(), h = 1.56 + rng() * 0.34;
+  const sp = (1.05 + rng() * 0.6) * (rng() < 0.5 ? 1 : -1) * (rng() < 0.12 ? 2.4 : 1);
+  const lat = rng();
+  return { u0, zone, seed, h, sp, lat };
 }
 
 // --- tracé ---
@@ -302,8 +291,11 @@ function mqToit(lz) {
 }
 // <<< MANNEQUIN
 export class World {
-  constructor() {
-    this.road = new Road();
+  constructor(routeSource = null) {
+    // Optional authored scenery uses exactly the same vehicle, row buffer,
+    // floating origin and build cadence as the procedural driving world.
+    this.routeSource = routeSource;
+    this.road = routeSource?.road || new Road();
     this.sceneCfg = mergeSceneConfig();
     this.rp = this.sceneCfg.road.rp;
     this.lp = this.sceneCfg.road.lp;
@@ -334,6 +326,28 @@ export class World {
     this.pietons = []; this.pietonsPartis = new Set(); this.ragdolls = [];       // TERRAIN : passants proches, passants percutés
     this.cross = []; this._feu = { bd: 2, tr: 0 }; this.tFeu = 0; this.xrng = mulberry32(4242);      // CARREFOUR : voitures qui traversent, horloge des feux
     this._a = {}; this._b = {};
+  }
+
+  setTrafficPlan(packet) {
+    const next = packet == null ? null : gameTraffic(packet);
+    this.flow?.release(this);
+    this.traffic.length = this.cross.length = 0;
+    this.flow = next;
+    this.trafficPaused = false;
+    this.builtS = -1e9;
+    next?.update(this, 0);
+  }
+  unloadTraffic() {
+    if (!this.flow) return;
+    this.trafficPaused = true;
+    this.flow.release(this);
+  }
+  loadTraffic() {
+    this.trafficPaused = false;
+    this.flow?.update(this, 0);
+  }
+  get trafficStats() {
+    return this.flow?.engine.stats ?? { live: this.traffic.length };
   }
 
   static stripIndices(rows, k) {
@@ -368,7 +382,7 @@ export class World {
     CFG.palmB = { ...next.palms.palmB };
     CFG.sunAz = next.env.sunAzDeg * Math.PI / 180;
     CFG.sunEl = next.env.sunElDeg * Math.PI / 180;
-    if (this.road.curvAmp !== next.road.curvAmp) {
+    if (!this.routeSource && this.road.curvAmp !== next.road.curvAmp) {
       this.road.curvAmp = next.road.curvAmp;
       this.road.x = [0]; this.road.z = [0]; this.road.th = [0]; this.road.k = [0];
     }
@@ -399,6 +413,7 @@ export class World {
   }
   // Obstacle plein en (s, d) ? Renvoie sa hauteur au-dessus du sol (0 si rien) : façades côté ville, pavillon du pont.
   mur(s, d) {
+    if (d < -7.6 && this.flow?.street(s,d)) return 0;
     if (d < -13.9) { const cs = Math.abs(((s + 240) % 480 + 480) % 480 - 240); return cs < 7 ? 0 : 12; }
     if (d > 160 && d < 167.5 && jctDist(s) < 6) return 3.4;       // pavillon au bout du pont
     return 0;
@@ -661,6 +676,8 @@ export class World {
   objet(type, s, d) { this._obj = type && this.casse ? this.casse.objet(type, s, d) : null; }
   // <<< CASSE
   curbH(s) {
+    if (this.flow?.street(s,-9,3,1)) return 0;
+    if (this.routeSource) return this.routeSource.curbH(s);
     const cs = Math.abs(((s + 240) % 480 + 480) % 480 - 240);
     return 0.16 * smooth(6.0, 9.0, cs);
   }
@@ -681,7 +698,8 @@ export class World {
   buildPeople(time) {
     this.nPeople = 0;
     this.nCards = this.nCardsFixe;
-    this.genPeople(time);
+    if (this.routeSource) this.routeSource.people?.(this, time);
+    else this.genPeople(time);
     this.builtT = time;
   }
 
@@ -696,7 +714,9 @@ export class World {
     const ox = o.x, oz = o.z, a = this._a;
     const rp = this.rp || RP, lp = this.lp || LP;
     const RK = rp.length, LK = lp.length;
-    const rh = this.sceneCfg ? this.sceneCfg.road.roadHalf : CFG.roadHalf;
+    const rh = this.routeSource?.roadHalf ?? (this.sceneCfg ? this.sceneCfg.road.roadHalf : CFG.roadHalf);
+    const rightShift = this.routeSource ? rh - rp[0][0] : 0;
+    const leftShift = this.routeSource ? -rh - lp[0][0] : 0;
     for (let r = 0; r < this.ROWS; r++) {
       const s = sStart + r * this.STEP;
       road.at(s, a);
@@ -707,9 +727,9 @@ export class World {
         this.roadV[i++] = s; this.roadV[i++] = d; this.roadV[i++] = a.th;
       }
       i = r * RK * 6;
-      const fr = smooth(5.0, 11.0, jctDist(s));      // CARREFOUR : promenade à niveau de la route
+      const fr = this.routeSource ? 1 : smooth(5.0, 11.0, jctDist(s));      // CARREFOUR : promenade à niveau de la route
       for (let j = 0; j < RK; j++) {
-        const d = rp[j][0];
+        const d = rp[j][0] + rightShift;
         this.rightV[i++] = bx + cx * d; this.rightV[i++] = rp[j][1] > 0 ? rp[j][1] * fr : rp[j][1]; this.rightV[i++] = bz - sn * d;
         this.rightV[i++] = s; this.rightV[i++] = d; this.rightV[i++] = a.th;
       }
@@ -717,7 +737,7 @@ export class World {
       const lim = a.k < -1e-5 ? -0.85 / -a.k : -1e9;
       i = r * LK * 6;
       for (let j = 0; j < LK; j++) {
-        const d = lp[j][0], dd = Math.max(d, lim);
+        const d = lp[j][0] + leftShift, dd = Math.max(d, lim);
         this.leftV[i++] = bx + cx * dd; this.leftV[i++] = lp[j][1] * ch; this.leftV[i++] = bz - sn * dd;
         this.leftV[i++] = s; this.leftV[i++] = d; this.leftV[i++] = a.th;
       }
@@ -725,6 +745,13 @@ export class World {
     // décor instancié
     this.nBoxes = 0; this.nPalms = 0; this.nPeople = 0; this.nCards = 0;
     /* >>> CASSE */ if (this.casse) this.casse.debut(); /* <<< CASSE */
+    if (this.routeSource) {
+      this.routeSource.build(this, time);
+      this.nCardsFixe = this.nCards;
+      this.buildPeople(time);
+      this.builtS = sP;
+      return;
+    }
     const b0 = Math.floor(sStart / CFG.block), b1 = Math.floor(sEnd / CFG.block);
     for (let b = b0; b <= b1; b++) { this.genLeft(b); this.genRight(b); }
     const splitBanyan = this.sceneCfg ? this.sceneCfg.rules.palmBanyanSplit : 0.28;
@@ -757,8 +784,9 @@ export class World {
   }
 
   addBox(s, d, y, sx, sy, sz, style, col, seed, p0 = 0, p1 = 0) {
+    if (d < -7.6 && this.flow?.street(s,d,sx/2,sz/2)) return;
     if (this.nBoxes >= MAXBOX || s < this.sStart - 40 || s > this.sEnd + 40) return;
-    if (!this._jetee && d > 7.6 && d < 150 && jctDist(s) < (d < 19.6 ? 12 : 7.5 + sx * 0.5)) return;      // CARREFOUR : passage dégagé
+    if (!this.routeSource && !this._jetee && d > 7.6 && d < 150 && jctDist(s) < (d < 19.6 ? 12 : 7.5 + sx * 0.5)) return;      // CARREFOUR : passage dégagé
     /* >>> CASSE objet déjà cassé : ses boîtes ne reviennent pas */ if (this._obj === 0) return; /* <<< CASSE */
     const a = this.road.at(s, this._a);
     const i = this.nBoxes++ * 16, B = this.boxes;
@@ -1216,9 +1244,7 @@ export class World {
     for (let g = g0; g <= g1; g++) {
       const rng = mulberry32(g * 331 + 7);
       for (let i = 0; i < 560; i++) {
-        const u0 = rng() * G, zone = rng(), seed = rng(), h = 1.56 + rng() * 0.34;
-        const sp = (1.05 + rng() * 0.6) * (rng() < 0.5 ? 1 : -1) * (rng() < 0.12 ? 2.4 : 1);
-        const lat = rng();
+        const { u0, zone, seed, h, sp, lat } = pedestrianSample(rng, G);
         const s = g * G + (((u0 + sp * time) % G) + G) % G;
         if (s < this.sStart + 2 || s > this.sEnd - 2) continue;
         const duo = seed > 0.55;
@@ -1241,6 +1267,7 @@ export class World {
 
   // voitures garées le long du trottoir côté ville, toujours aux mêmes places
   parkedNear(out) {
+    if (this.flow) { out.length = 0; return out; }
     const p = this.p;
     out.length = 0;
     for (let k = Math.floor((p.s - 40) / 6.6); k <= Math.floor((p.s + 1460) / 6.6); k++) {
@@ -1286,7 +1313,7 @@ export class World {
     // circulation : on suit la voiture de devant au lieu de la percuter, et on ne se rabat pas sur une voiture
     let bloqueG = 1.05, bloqueD = 6.5, suit = false, sLimite = 1e12, vLimite = 0;
     for (const c of this.traffic) {
-      if (c.dir < 0) continue;
+      if (c.dir < 0 || c.exiting) continue;
       const ds = c.s - p.s, dd = c.d - p.d;
       if (Math.abs(dd) < 1.92 && ds > 0 && ds < 70) {
         const gap = ds - 4.95;
@@ -1336,8 +1363,13 @@ export class World {
     p.roll += (clamp(p.alat * 0.0055, -0.05, 0.05) - p.roll) * (1 - Math.exp(-dt * 6));
     p.pitch += (clamp(-p.acc * 0.0026, -0.042, 0.05) - p.pitch) * (1 - Math.exp(-dt * 6));
     p.wheel += p.v / 0.335 * dt;
-    this.stepTraffic(dt);
-    this.stepCross(dt);
+    if (this.routeSource) {
+      this.routeSource.step?.(this, dt);
+      if (this.flow) this.stepTraffic(dt);
+    } else {
+      this.stepTraffic(dt);
+      this.stepCross(dt);
+    }
     this.stepRagdolls(dt);
   }
 
@@ -1354,6 +1386,7 @@ export class World {
   }
   // Voitures qui traversent le boulevard, de la rue de la ville à la jetée et retour. s fixe (une voie par sens), d qui avance.
   stepCross(dt) {
+    if (this.flow) { this.tFeu += dt; return; }
     const p = this.p, X = this.cross, rng = this.xrng;
     this.tFeu += dt;
     const j0 = Math.max(1, Math.floor((p.s - 160) / JCT) + 1), j1 = Math.floor((p.s + 900) / JCT);
@@ -1411,6 +1444,7 @@ export class World {
   // Circulation : des voitures dans nos deux files, plus lentes, qu'on rattrape et qu'on double ; celles d'en face.
   // Elles naissent au fond, hors de vue, gardent leurs distances, et ne sortent qu'une fois loin derrière.
   stepTraffic(dt) {
+    if (this.flow) { if (!this.trafficPaused) this.flow.update(this, dt); return; }
     const p = this.p, T = this.traffic, rng = this.trng, FAR = 1440;
     let maxSame = p.s + 25, maxOn = p.s + 10;
     for (const c of T) { if (c.dir > 0) { if (c.s > maxSame) maxSame = c.s; } else if (c.s > maxOn) maxOn = c.s; }
@@ -1420,15 +1454,11 @@ export class World {
     for (let g = 0; g < 90 && maxSame < p.s + FAR; g++) {
       maxSame += dense ? 22 + rng() * 44 : 42 + rng() * 85;
       const lane = rng() < 0.5 ? 0 : 1;
-      const v = dense ? (lane === 0 ? 20 + rng() * 8 : 16 + rng() * 6) : (lane === 0 ? 15.5 + rng() * 3.5 : 12.5 + rng() * 3.5);
-      const c0 = pickCar(rng(), rng());
-      T.push({ s: maxSame, d: lane === 0 ? 1.95 : 5.45, lane, v, cur: v, dir: 1, paint: c0.paint, shape: c0.shape, wheel: 0 });
+      T.push(trafficCar(rng, lane, maxSame, dense));
     }
     for (let g = 0; g < 90 && maxOn < p.s + FAR; g++) {
       maxOn += dense ? 22 + rng() * 42 : 38 + rng() * 75;
-      const v = dense ? 18 + rng() * 9 : 13 + rng() * 6;
-      const c0 = pickCar(rng(), rng());
-      T.push({ s: maxOn, d: -1.95, lane: -1, v, cur: v, dir: -1, paint: c0.paint, shape: c0.shape, wheel: 0 });
+      T.push(trafficCar(rng, -1, maxOn, dense));
     }
     for (const c of T) {
       // >>> CRASH une épave ne conduit plus
@@ -1457,7 +1487,7 @@ export class World {
       const cur0 = c.cur, cb = this.crash && this.crash.on ? this.crash.leadFor(c, lead) : null;
       if (cb) { lead = cb.gap; vLead = cb.v; }
       // <<< CRASH
-      let target = lead < 60 ? Math.min(c.v, Math.max(0, vLead + (lead - 9.5) * 0.6)) : c.v;
+      let target = followingSpeed(c.v, lead, vLead);
       // 黑金皇冠 3.0 被动「气场震慑」：周围轻型车急刹降速 30%，极易滚出连环追尾
       const aura = this.crash && this.crash.on && this.vehCfg && this.vehCfg.auraSlowLightCars;
       let auraHit = false;

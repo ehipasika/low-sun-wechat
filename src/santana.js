@@ -196,7 +196,7 @@ function makeOptimizedMeshBuilder() {
   return { verts, opaque, verre, wheels, addGrid, addTri, addQuad, addAutoQuad, addBox };
 }
 
-export function buildSantana() {
+export function buildSantana(roofSign = true, decal) {
   const mb = makeOptimizedMeshBuilder();
   const M = MAT_ID;
 
@@ -523,7 +523,7 @@ export function buildSantana() {
   // ============================================================================
   // 4. ROOF LIGHTBOX SIGN ("君安驾校 教练车") - Group 0
   // ============================================================================
-  {
+  if (roofSign) {
     const sW = 0.36, sZ0 = -0.14, sZ1 = 0.08, sY0 = Y_ROOF + 0.022, sY1 = Y_ROOF + 0.175;
     mb.addBox(-0.26, sY0 - 0.005, -0.03, 0.04, 0.012, 0.07, M.rubber, 0, () => 0.55);
     mb.addBox(0.26, sY0 - 0.005, -0.03, 0.04, 0.012, 0.07, M.rubber, 0, () => 0.55);
@@ -753,11 +753,11 @@ export function buildSantana() {
     opaque: mb.opaque,
     verre: mb.verre,
     wheels: mb.wheels,
-    decalCanvas: createDecalAtlas({
+    decalCanvas: roofSign ? createDecalAtlas(decal || {
       brandLeft: '上海大众',
       brandRight: 'SANTANA',
       hoodSub: '普桑 · 教练车',
       coachNum: '095',
-    }),
+    }) : null,
   };
 }

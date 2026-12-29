@@ -1,6 +1,7 @@
 // Voiture du joueur en vrai maillage (construit en code dans Blender, pièce par pièce). Le rendu reste le nôtre :
 // une matière par numéro, reflets pris dans le cube d'environnement, bandes calculées, vitres en transparence.
 import { HEAD, COMMON } from './sh_common.js';
+import { COACH_FINISH } from './sh_coach_finish.js';
 // >>> DÉTAIL outils d'habillage partagés avec les voitures tracées au rayon : dessous de caisse en relief, verre brisé
 import { DETAIL_GLSL } from './sh_car.js';
 // <<< DÉTAIL
@@ -114,7 +115,8 @@ void main(){
     }
   }
   vDmg = min(dmg, 1.0);
-  vLocal = p;
+  // Anchor cracks to the pane even when the roof is crushed in a later hit.
+  vLocal = casse && aMg.x - grp * 32.0 == 2.0 ? aPos : p;
   vNrm = n;
   vMg = aMg;
   vUv = aUv;
@@ -125,7 +127,7 @@ void main(){
 }
 `;
 
-export const CARMESH_FS = HEAD + COMMON + `
+export const CARMESH_FS = HEAD + COMMON + COACH_FINISH + `
 in vec3 vLocal;
 in vec3 vNrm;
 in vec3 vWorld;
@@ -151,7 +153,9 @@ uniform mat4 uShadowMat;
 uniform float uShadowOn;
 out vec4 o;
 // >>> DÉTAIL
-uniform vec4 uDmgA;       // premier enfoncement : sert seulement à varier le dessin du verre brisé d'un accident à l'autre
+uniform vec4 uCrush;
+uniform vec4 uCrush2;     // .w: local fire zone
+uniform vec4 uParts2;     // .zw: stable glass seed and impact offset
 ${DETAIL_GLSL}
 // <<< DÉTAIL
 
@@ -251,6 +255,14 @@ void main(){
     col = mix(col, nu, smoothstep(0.71, 0.81, ry) * dg * 0.55);
     float eclat = smoothstep(0.80, 0.90, vnoise(vec2(p.z * 47.0 + p.y * 21.0, p.x * 43.0 - p.y * 29.0))) * smoothstep(0.45, 0.85, vDmg);
     col = mix(col, nu * 1.25, eclat * 0.8);
+    if (uDmgOn > 0.5 && uCrashD.w > 0.0) {
+      vec3 panel = p;
+      // Keep the cabin continuous across z=0 when both ends have folded.
+      panel.z += 0.50 * uCrush.x * smoothstep(0.66,1.16,p.z)
+                        - uCrush.y * smoothstep(0.95,1.38,-p.z);
+      panel.y += uCrush2.x * smoothstep(0.91,1.13,p.y);
+      col = sootPaint(col, sun + amb, panel, uCrush2.w, uCrashD.w);
+    }
   } else if (m < 1.5) {
     // chrome
     col = envAt(R, 0.0) * 0.86 * aoR + SUN_E * sunSpec * vis;
@@ -261,17 +273,20 @@ void main(){
     e0 = e0 * e0 / (e0 + vec3(0.75));
     col = e0 * Fg + SUN_E * sunSpec * vis * 0.6;
     alpha = (1.0 - Fg) * (m < 2.5 ? 0.60 : 0.90);
-    if (m < 2.5 && uDmgOn > 0.5 && uCrashC.y > 1.5 && abs(n.x) > 0.55) { col = vec3(0.0); alpha = 1.0; }      // vitres latérales tombées
-    else if (m < 2.5 && uDmgOn > 0.5 && uCrashC.y > 0.5) {
-      // vitre étoilée
-      // >>> DÉTAIL (remplace le pavage régulier) une toile de fêlures autour d'un point de choc, du verre pilé, un trou par où l'on voit vraiment à travers
+    if (m < 2.5 && uDmgOn > 0.5 && uCrashC.y > 0.5) {
       bool lat = abs(n.x) > 0.55;
-      vec2 uv = lat ? vec2(p.z - (p.z > -0.30 ? 0.15 : -0.75), p.y - 1.06) : (p.z > 0.0 ? vec2(p.x, (p.y - 1.06) * 1.9) : vec2(p.x, p.z + 1.20));
-      float trouV, grV = 0.31 + (lat ? 0.37 + 0.11 * sign(p.x) : (p.z > 0.0 ? 0.0 : 0.71)) + fract(uDmgA.x * 3.1 + uDmgA.z * 1.7);
-      float crack = (lat ? verrePile(uv, grV, trouV) : verreBrise(uv, grV, trouV)) * (1.0 - trouV);
-      col = mix(col, vec3(0.80, 0.86, 0.84) * (ambient(nW) + SUN_E * (0.25 + ndl * vis)) * 0.62 + SUN_E * pow(rs, 14.0) * 0.5 * vis, crack) * (1.0 - trouV);
-      alpha = mix(alpha * (1.0 - crack), 1.0, trouV);
-      // <<< DÉTAIL
+      float seed = uParts2.z + (lat ? 0.37 + 0.11 * sign(p.x) : (p.z > 0.0 ? 0.0 : 0.71));
+      float seal = min(p.y - 0.98, abs(p.z + 0.16) - 0.025);
+      vec2 uv = vec2(p.x, (p.y - 1.17) * (p.z > 0.0 ? 1.74 : 1.56));
+      vec3 fracture = lat ? sideGlass(p.zy, seed, uCrashC.y, seal)
+                          : laminatedGlass(uv, seed, uParts2.w, uCrashC.y);
+      if (fracture.z >= 1.0) discard;
+      col = glassEdges(col, fracture, ambient(nW) + SUN_E * (0.16 + ndl * vis), pow(rs,14.0)*vis, ndv);
+      // ONE, SRC_ALPHA: alpha is transmittance. Empty areas must add no haze or reflection.
+      alpha *= 1.0 - fracture.x;
+      o = vec4(enc(applyHaze(col, rdW, length(vWorld - uCam)), 0.0).rgb * (1.0 - fracture.z),
+               mix(alpha, 1.0, fracture.z));
+      return;
     }
   } else if (m < 3.5) {
     // gomme
@@ -327,6 +342,8 @@ void main(){
     vec3 sLin = pow(max(sRgb, vec3(0.0)), vec3(2.2)) * 0.72;
     float F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
     col = sLin * (sun + amb) * 0.85 + sLin * 0.42 + doux(envAt(R, 1.5), 0.35) * F * 0.55 + SUN_E * sunSpec * vis * 0.35;
+  } else if(m>17.5) {
+    col = kitFinish(m,p,amb+sun,doux(envAt(R,1.5),.45)*aoR,SUN_E*sunSpec*vis,ndv);
   } else {
     // plaque d'immatriculation jaune "粤A·8895学"
     vec3 pRgb = uDecalOn > 0.5 ? texture(uDecal, vUv).rgb : vec3(0.88, 0.68, 0.12);

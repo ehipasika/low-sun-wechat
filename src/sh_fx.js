@@ -20,10 +20,9 @@ uniform vec3 uCamR;
 uniform vec3 uCamU;
 // >>> EFFETS
 uniform vec3 uSunDir;
-out vec2 vUV;             // fumée : repère du motif, qui tourne avec la bouffée
-flat out vec4 vCtr;       // centre et taille
+out vec2 vUV;             // fumée : motif tournant ; flamme : bruit qui monte le long de l'axe
 flat out vec4 vEx;        // iExtra
-flat out vec4 vAux;       // fumée : direction du soleil dans le plan de la bouffée (xy), la même dans le repère du motif (zw) ; verre : angle
+flat out vec4 vAux;       // fumée : direction du soleil dans le plan (xy) et le motif (zw) ; verre : angle ; flamme : fondu et rétrécissement
 // <<< EFFETS
 out vec2 vQ;
 out vec4 vCol;
@@ -35,6 +34,7 @@ void main(){
   vec3 wp;
   // >>> EFFETS
   vec2 uv = aQ;
+  vQ = aQ;
   vec4 aux = vec4(iVelKind.x, 0.0, 0.0, 0.0);
   bool plein = false;
   if (kind < 0.5 || (kind > 3.5 && kind < 5.5)) {
@@ -45,8 +45,19 @@ void main(){
     vec3 side = cross(dir, c - uCam);
     side /= max(length(side), 1e-5);
     if (kind < 0.5) s = max(s, 0.0007 * length(c - uCam));      // une étincelle garde au moins deux pixels de large, même loin
-    if (kind > 3.5 && kind < 4.5) wp = c + dir * ((aQ.y * 0.5 + 0.5) * L) + side * (aQ.x * s);
-    else wp = c + dir * (aQ.y * (L * 0.5 + s)) + side * (aQ.x * s);
+    if (kind > 3.5 && kind < 4.5) {
+      // Le foyer reste à l'intérieur de la flamme, même quand elle est couchée.
+      float y = aQ.y * 0.5 + 0.5, age = iExtra.y;
+      float tail = smoothstep(0.50, 1.0, age);
+      float w = s * (1.0 - 0.35 * tail);
+      // Trapèze : éviter les coins vides sans déformer le bruit à la diagonale des triangles.
+      aux.y = mix(0.36, 0.28, step(0.5, iExtra.z));
+      vQ.x *= 1.0 - aux.y * y;
+      wp = c + dir * (y * L - min(0.42 * s, 0.19 * L)) + side * (vQ.x * w);
+      uv = vec2(vQ.x * (3.6 * w + 0.34), y * (2.2 * L + 0.65) - age * 2.4)
+         + iExtra.x * vec2(43.0, 79.0);
+      aux.x = smoothstep(0.0, 0.16, age) * (1.0 - tail);
+    } else wp = c + dir * (aQ.y * (L * 0.5 + s)) + side * (aQ.x * s);
   } else if (kind > 6.5 && kind < 7.5) {
     // à plat sur le sol
     wp = c + vec3(aQ.x * s, 0.0, aQ.y * s);
@@ -68,11 +79,9 @@ void main(){
     if (kind < 2.5 && iExtra.w > 0.5) wp = c + vec3(q.x * s, 0.004, q.y * s);      // posé : à plat sur la chaussée
   }
   vUV = uv;
-  vCtr = vec4(c, s);
   vEx = iExtra;
   vAux = aux;
   // <<< EFFETS
-  vQ = aQ;
   vCol = iCol;
   vKind = kind;
   vPos = wp;
@@ -89,7 +98,6 @@ in float vKind;
 in vec3 vPos;
 // >>> EFFETS
 in vec2 vUV;
-flat in vec4 vCtr;
 flat in vec4 vEx;
 flat in vec4 vAux;
 uniform vec3 uCamR;
@@ -211,22 +219,25 @@ void main(){
     }
     o = vec4((enc(lit, 1.0).rgb * (1.0 - aE) + enc(em, 1.0).rgb * min(1.0, a * 1.6)) * a, a);
   } else if (vKind < 4.5) {
-    // flamme. Deux sortes : la langue, large à la base, effilée et tordue par un bruit qui monte ; le corps du brasier, trapu, troué, qui bouillonne.
-    // Blanche et jaune au cœur, orange, rouge sombre au bord : jamais un aplat.
-    float seed = vEx.x, age = vEx.y, corps = step(0.5, vEx.z);
-    float x = vQ.x, y = vQ.y * 0.5 + 0.5;
-    float t = uTime * 3.0 + seed * 31.0;
-    // (le bruit est à l'échelle du monde, pas de la flamme : une grande flamme vue de près a autant de détail qu'une petite)
-    float xm = x * vCtr.w;
-    float n1 = vnoise(vec2(xm * 4.2 + seed * 9.0, vPos.y * 2.3 - t));
-    float n2 = vnoise(vec2(xm * 11.0 - seed * 5.0, vPos.y * 5.6 - t * 2.3)) * 0.7 + vnoise(vec2(xm * 27.0 + seed * 3.0, vPos.y * 13.0 - t * 4.0)) * 0.3;
-    float cx = x + (n1 - 0.5) * mix(1.25, 0.7, corps) * y;
-    float larg = mix(mix(0.92, 0.10, pow(y, 0.75)), mix(1.0, 0.42, y), corps);
-    float T = (1.0 - abs(cx) / larg) * mix(0.95, 0.70, corps) + (n1 * 0.55 + n2 * 0.45 - 0.5) * mix(1.45, 2.1, corps) - y * mix(0.62, 0.40, corps);
-    T *= vEx.w * smoothstep(0.0, 0.05, y) * (1.0 - corps * smoothstep(0.70, 1.0, y)) * smoothstep(0.0, 0.18, age) * (1.0 - smoothstep(0.50, 1.0, age)) * fondu(0.16) * smoothstep(0.7, 2.2, dist);
-    if (T < 0.08) discard;
-    // (une flamme cache en partie celles qui sont derrière elle : empilées, elles ne virent pas à l'aplat jaune)
-    o = vec4(enc(feu(min(T, 1.08) * 0.93), 1.0).rgb, sat(T * 1.2 - 0.15) * 0.62);
+    // Deux lectures de la même texture RGBA : courbure, densité et petites volutes.
+    float y = vQ.y * 0.5 + 0.5, corps = step(0.5, vEx.z);
+    vec2 f = fract(vUV - 0.5);
+    vec3 flow = ntex(vUV + smoothstep(0.0, 1.0, f) - f).rgb - 0.5;
+    vec3 fine = ntex(vUV * vec2(5.2, 3.1) + flow.rg * 2.4 - vec2(0.0, vEx.y * 1.7)).rgb - 0.5;
+    float x = vQ.x + (flow.r + 0.23 * fine.r) * (0.16 + y * mix(1.08, 0.72, corps));
+    // Pied arrondi et irrégulier. Les quatre bords restent transparents, quelle que soit la chaleur.
+    float pied = max(0.01, 0.025 + 0.18 * x * x + 0.10 * flow.b + 0.055 * fine.g);
+    float bord = smoothstep(0.0, 0.18, y - pied) * (1.0 - smoothstep(0.74, 0.99, y))
+               * (1.0 - smoothstep(0.80, 0.98, abs(vQ.x) + vAux.y * y));
+    float larg = mix(0.91 - 0.78 * y, 1.02 - 0.57 * y, corps);
+    float dens = 1.0 - abs(x) / larg - y * mix(0.76, 0.86, corps)
+               + (flow.g + 0.72 * fine.g) * mix(0.85, 1.14, corps);
+    float a = bord * vAux.x * smoothstep(0.03, 0.53, dens) * smoothstep(0.7, 2.2, dist);
+    if (a < 0.006) discard;
+    a *= 0.72 * fondu(0.16);
+    // Même mélange prémultiplié que la fumée : aucune émission hors de la silhouette.
+    float T = min(1.04, (0.27 + dens * mix(0.72, 0.62, corps) - 0.12 * y + 0.14 * fine.b) * vEx.w);
+    o = vec4(enc(feu(T), 1.0).rgb * a, a);
   } else if (vKind < 5.5) {
     // goutte : une larme sombre et luisante
     float r2 = dot(vQ, vQ);

@@ -5,7 +5,24 @@
 import { Program } from './glx.js';
 import { HEAD, COMMON } from './sh_common.js';
 
-const NOMS = ['lin', 'robe', 'coureur', 'blouse', 'chemise', 'sport', 'casquette', 'veste'];
+export function walkPhase(seed, time, vel, h) {
+  return vel === 0 ? -1 : (seed * 7 + time * Math.abs(vel) / (0.80 * h)) % 1;
+}
+
+export function decodePedestrian(buf, nom) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x314f5350) throw new Error('passant illisible : ' + nom);
+  const nV = dv.getUint32(4, true), nT = dv.getUint32(8, true), nP = dv.getUint32(12, true);
+  const lo = new Float32Array(buf.slice(20, 32)), hi = new Float32Array(buf.slice(32, 44));
+  let o = 44;
+  const pos = new Uint16Array(buf.slice(o, o + (nP + 1) * nV * 6)); o += (nP + 1) * nV * 6;
+  const nrm = new Int8Array(buf.slice(o, o + nV * 3)); o += nV * 3 + ((4 - (nV * 3) % 4) % 4);
+  const uv = new Uint16Array(buf.slice(o, o + nV * 4)); o += nV * 4;
+  const idx = new Uint16Array(buf.slice(o, o + nT * 6));
+  return { dv, nV, nT, nP, lo, hi, pos, nrm, uv, idx, offset: o };
+}
+
+export const NOMS = ['lin', 'robe', 'coureur', 'blouse', 'chemise', 'sport', 'casquette', 'veste'];
 export const PORTEE = 78;          // au-delà, les silhouettes plates prennent le relais
 const MAXI = 96;                   // passants en volume par personnage, au plus
 
@@ -399,15 +416,8 @@ export class Pietons3d {
   async charger(base, nom, i) {
     const gl = this.gl;
     const buf = await (await fetch(base + nom + '.bin')).arrayBuffer();
-    const dv = new DataView(buf);
-    if (dv.getUint32(0, true) !== 0x314f5350) throw new Error('passant illisible : ' + nom);
-    const nV = dv.getUint32(4, true), nT = dv.getUint32(8, true), nP = dv.getUint32(12, true);
-    const lo = new Float32Array(buf.slice(20, 32)), hi = new Float32Array(buf.slice(32, 44));
-    let o = 44;
-    const pos = new Uint16Array(buf.slice(o, o + (nP + 1) * nV * 6)); o += (nP + 1) * nV * 6;
-    const nrm = new Int8Array(buf.slice(o, o + nV * 3)); o += nV * 3 + ((4 - (nV * 3) % 4) % 4);
-    const uv = new Uint16Array(buf.slice(o, o + nV * 4)); o += nV * 4;
-    const idx = new Uint16Array(buf.slice(o, o + nT * 6));
+    const { dv, nV, nT, nP, lo, hi, pos, nrm, uv, idx, offset } = decodePedestrian(buf, nom);
+    let o = offset;
     // >>> MANNEQUIN bloc ajouté par cuire_mannequin.py : articulations de chaque pose, rayons du corps, os et poids de chaque sommet
     o += nT * 6 + ((4 - (nT * 6) % 4) % 4);
     let sq = null, osV = null, poidsV = null;
@@ -509,13 +519,14 @@ export class Pietons3d {
     for (const e of world.pietons) {
       if (e.plat) continue;
       const s = e.s + e.vel * (time - e.t0);
-      pose(e.perso, s, e.d, e.y, e.vel < 0 ? Math.PI : 0, e.h, e.vel === 0 ? -1 : (e.seed * 7 + time * Math.abs(e.vel) / (0.80 * e.h)) % 1, 0, 0);
+      pose(e.perso, s, e.d, e.y, e.vel < 0 ? Math.PI : 0, e.h, walkPhase(e.seed, time, e.vel, e.h), 0, 0);
     }
     // >>> MANNEQUIN les pantins : world.js y prend le squelette de chaque personnage ; chacun reçoit une ligne de matrices d'os
     if (!world.squelettes && this.types.every(t => t.sq)) world.squelettes = this.types.map(t => t.sq);
     let nR = 0;
     for (const r of world.ragdolls) {
       if (nR >= MAXR || !r.P || !this.types[((r.perso % NOMS.length) + NOMS.length) % NOMS.length].sq || !pose(r.perso, r.s, r.d, r.y, 0, r.h, -2, nR, 0)) continue;
+      if (!r.sq) r.sq=this.types[((r.perso % NOMS.length) + NOMS.length) % NOMS.length].sq;
       if (r.osVer !== r.ver) { poserOs(world, r, r.os || (r.os = new Float32Array(NOS * 12))); this.ombre(world, r); r.osVer = r.ver; }       // un pantin couché ne se recalcule pas
       this.osBuf.set(r.os, nR * NOS * 12);
       // son ombre, du repère de la route à celui du rendu

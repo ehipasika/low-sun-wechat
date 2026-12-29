@@ -1240,7 +1240,10 @@ export class Casse {
     this.camY += ((c.playerDyn ? 0 : Math.max(-1.90, this.air ? this.sol0 : this.y)) - this.camY) * (1 - Math.exp(-dtReel * 5));
     if (!c.playerDyn && this.y < this.sol0 - this.enlise - 0.02) this.stats.sousSol++;
     if (!c.playerDyn) this.gerbes(dt);
-    this.stepChus(dt); this.stepMorceaux(dt); this.stepGrains(dt);
+    this.stepChus(dt); this.stepMorceaux(dt);
+    if (this.recorder) this.recorder.before('Gr', this.Gr, dt, c);
+    this.stepGrains(dt);
+    if (this.recorder) this.recorder.after('Gr', this.Gr);
     // geysers des bornes à incendie
     for (let i = this.jets.length - 1; i >= 0; i--) {
       const j = this.jets[i];

@@ -3,9 +3,13 @@
 // crash-part-split, physics-synchronized GLB ("car/santana.glb", ~2-3MB)
 // with "君安驾校" surface-fitted UV decal patches, roof lightbox, and yellow plates.
 
+// Offline dependency only: npm install --prefix tools --no-save --package-lock=false meshoptimizer@1.1.1
+// node tools/optimize_santana.mjs <reference.glb> [output.glb]
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WHEELS, RW } from '../src/crash_phys.js';
+import { COACH_DOOR } from '../src/coach_kits.js';
 import {
   UV_BLANK,
   UV_DOOR_FRONT,
@@ -83,21 +87,86 @@ const WHEEL_DEFS = [
   { name: 'wheel_RR', piv: [-WHEELS[3][0], RW, WHEELS[3][1]], srcCenter: [-CX0, CY0, CZR0] },
 ];
 
-// Clustering cell size (meters) per CarMesh material
-const CELL_SIZE = {
-  paint: 0.042,
-  black: 0.046,
-  chrome: 0.030,
-  glass: 0.060,
-  lens_red: 0.026,
-  lens_clear: 0.026,
-  lens_amber: 0.026,
-  rubber: 0.048,
-  wheel_metal: 0.036,
-  brake: 0.045,
-  reflector: 0.032,
-  interior_dark: 0.060,
+// Triangle budgets for the original materials, before the split into crash parts.
+// Lock actual open boundaries (including the glass seals) and keep the source
+// normals on hard edges. A bumper and its wing must never average their copies
+// of a shared vertex independently.
+const SURFACE_TRIANGLES = {
+  carpaint: 26000, black: 32800, chrome: 8200, windowglass: 2850,
+  redglass: 2700, clearglass: 3250, orangeglass: 1350,
+  mirror: 640, interior: 4400, LicPlate_black: 1450,
 };
+
+function transformSurface(P, N) {
+  const pos = new Float32Array(P.length), nrm = new Float32Array(P.length);
+  for (let i = 0; i < P.length; i += 3) {
+    const x = P[i], y = P[i+1], z = P[i+2];
+    pos[i] = txBody(x);
+    pos[i+1] = tyBody(y);
+    pos[i+2] = tzBody(z);
+    // Inverse transpose of the piecewise centimetre-to-body transform.
+    const sy = y <= 68 ? 0.011 : 0.0096;
+    const sz = z > CZF0 ? 0.0107 : z < CZR0 ? 0.0096 :
+      (WHEELS[0][1] - WHEELS[2][1]) / (CZF0 - CZR0);
+    nrm.set(norm3(N[i] / 0.01065, N[i+1] / sy, N[i+2] / sz), i);
+  }
+  return { pos, nrm };
+}
+
+// The same original border is locked on both sides of each crash cut.
+// Only collapse interior edges. No reclassification of long, simplified
+// triangles that could attach a strip of the windscreen to a mirror.
+function simplifyPanel(part, surface, indices, rawMat, sourceCount, mat) {
+  const budget = SURFACE_TRIANGLES[rawMat] ?? sourceCount / 3;
+  const target = Math.min(indices.length, Math.max(96, Math.round(budget * indices.length / sourceCount)) * 3);
+  const {pos, nrm} = surface;
+  const weight = mat === 'paint' || mat === 'glass' ? .012 : .005;
+  const [idx] = MeshoptSimplifier.simplifyWithAttributes(
+    Uint32Array.from(indices), pos, 3, nrm, 3, [weight, weight, weight], null,
+    target, .003, ['ErrorAbsolute', 'LockBorder', 'Sparse']);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i]*3, b = idx[i+1]*3, c = idx[i+2]*3;
+    const x = pos[b]-pos[a], y = pos[b+1]-pos[a+1], z = pos[b+2]-pos[a+2];
+    const u = pos[c]-pos[a], v = pos[c+1]-pos[a+1], w = pos[c+2]-pos[a+2];
+    if (Math.hypot(y*w-z*v, z*u-x*w, x*v-y*u) < 1e-12) continue;
+    appendSurface(part, mat, surface, [a,b,c]);
+  }
+}
+
+// Only copy the vertices a part actually uses. Border copies keep identical
+// positions and normals, even when the two parts have different local indices.
+function appendSurface(bucket, mat, surface, corners) {
+  let part = bucket.get(mat);
+  if (!part) {
+    part = { mat, pos: [], nrm: [], col: [], idx: [], remap: new Map() };
+    bucket.set(mat, part);
+  }
+  if (part.source !== surface) {
+    part.source = surface;
+    part.remap.clear();
+  }
+  for (const i of corners) {
+    let k = part.remap.get(i);
+    if (k === undefined) {
+      k = part.col.length;
+      part.remap.set(i, k);
+      const p = surface.pos, n = surface.nrm;
+      const x = p[i], y = p[i+1], z = p[i+2];
+      part.pos.push(x, y, z);
+      part.nrm.push(n[i], n[i+1], n[i+2]);
+      const up = .82 + .18 * Math.max(0, n[i+1]);
+      const recess = mat === 'black' && Math.abs(x) < .50 && z > 2.20 ? .55 : 1;
+      const ao = mat === 'interior_dark'
+        ? .35 + .35 * Math.max(0, Math.min(1, (y - .35) / .85))
+        : Math.min(1, .45 + .65 * Math.max(0, y - .24)) * up * recess;
+      part.col.push(ao);
+    }
+    part.idx.push(k);
+  }
+}
+
+// Only the original wheels still use spatial clustering.
+const CELL_SIZE = { rubber: .048, wheel_metal: .036, brake: .045 };
 
 function norm3(x, y, z) {
   const l = Math.hypot(x, y, z) || 1;
@@ -105,7 +174,7 @@ function norm3(x, y, z) {
 }
 
 // Normal-bucketed spatial vertex clustering for a set of triangles (positions already in target meters)
-function decimatePartTriangles(triList, matName, isWheel = false) {
+function decimateWheel(triList, matName) {
   const cell = CELL_SIZE[matName] || 0.022;
   const invC = 1 / cell;
   const clusterMap = new Map();
@@ -192,7 +261,6 @@ function decimatePartTriangles(triList, matName, isWheel = false) {
   const outPos = new Float32Array(nv * 3);
   const outNrm = new Float32Array(nv * 3);
   const outCol = new Float32Array(nv);
-  const outUv = new Float32Array(nv * 2);
 
   for (let i = 0; i < nC; i++) {
     const ni = remap[i];
@@ -212,25 +280,12 @@ function decimatePartTriangles(triList, matName, isWheel = false) {
     outNrm[ni * 3 + 2] = nz;
 
     // Baked vertex AO matching coupe.glb / CarMesh look
-    let ao;
-    if (isWheel) {
-      const r = Math.hypot(y, z);
-      ao = matName === 'brake' ? 0.42 : matName === 'rubber' ? 0.65 + 0.25 * (r / RW) : 0.72 + 0.24 * Math.max(0, ny * 0.4 + 0.6);
-    } else if (matName === 'interior_dark') {
-      ao = 0.35 + 0.35 * Math.max(0, Math.min(1, (y - 0.35) / 0.85));
-    } else {
-      const yAo = Math.min(1, Math.max(0.38, 0.45 + 0.65 * Math.max(0, y - 0.24)));
-      const upAo = 0.82 + 0.18 * Math.max(0, ny);
-      const recess = (matName === 'black' && Math.abs(x) < 0.50 && z > 2.20) ? 0.55 : 1.0;
-      ao = Math.min(1, yAo * upAo * recess);
-    }
+    const r = Math.hypot(y, z);
+    const ao = matName === 'brake' ? 0.42 : matName === 'rubber' ? 0.65 + 0.25 * (r / RW) : 0.72 + 0.24 * Math.max(0, ny * 0.4 + 0.6);
     outCol[ni] = ao;
-
-    outUv[ni * 2] = UV_BLANK[0];
-    outUv[ni * 2 + 1] = UV_BLANK[1];
   }
 
-  return { mat: matName, pos: outPos, nrm: outNrm, col: outCol, uv: outUv, idx: usedIdx };
+  return { mat: matName, pos: outPos, nrm: outNrm, col: outCol, idx: usedIdx };
 }
 
 // Helper to append procedural decal/plate/lightbox quads directly into a node's primitive list
@@ -238,23 +293,35 @@ function makeQuadMeshCollector(nodeName) {
   const byMat = new Map();
   const getBuf = (mat) => {
     let b = byMat.get(mat);
-    if (!b) { b = { pos: [], nrm: [], col: [], uv: [], idx: [] }; byMat.set(mat, b); }
+    if (!b) { b = { pos: [], nrm: [], col: [], uv: [], idx: [], ids: new Map() }; byMat.set(mat, b); }
     return b;
+  };
+  const vertex = (b, p, n, ao, uv) => {
+    // Share decal corners but keep normal and texture seams separated.
+    const key = [...p, ...n, ao, ...uv].map(Math.fround).join(',');
+    let index = b.ids.get(key);
+    if (index === undefined) {
+      index = b.col.length;
+      b.ids.set(key, index);
+      b.pos.push(...p);
+      b.nrm.push(...norm3(...n));
+      b.col.push(ao);
+      b.uv.push(...uv);
+    }
+    return index;
   };
   const addTri = (mat, p0, p1, p2, n0, n1, n2, ao0, ao1, ao2, uv0, uv1, uv2) => {
     const b = getBuf(mat);
-    const base = b.pos.length / 3;
-    b.pos.push(...p0, ...p1, ...p2);
-    b.nrm.push(...n0, ...n1, ...n2);
-    b.col.push(ao0, ao1, ao2);
-    b.uv.push(...uv0, ...uv1, ...uv2);
+    const i0 = vertex(b, p0, n0, ao0, uv0);
+    const i1 = vertex(b, p1, n1, ao1, uv1);
+    const i2 = vertex(b, p2, n2, ao2, uv2);
     // Verify CCW against normal in Blender space
     const e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
     const e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
     const fn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
     const rn = [n0[0] + n1[0] + n2[0], n0[1] + n1[1] + n2[1], n0[2] + n1[2] + n2[2]];
-    if (fn[0] * rn[0] + fn[1] * rn[1] + fn[2] * rn[2] >= 0) b.idx.push(base, base + 1, base + 2);
-    else b.idx.push(base, base + 2, base + 1);
+    if (fn[0] * rn[0] + fn[1] * rn[1] + fn[2] * rn[2] >= 0) b.idx.push(i0, i1, i2);
+    else b.idx.push(i0, i2, i1);
   };
   const addQuad = (mat, p00, p10, p11, p01, n, ao = 0.97, uvs = null) => {
     const u0 = uvs ? uvs[0] : UV_BLANK;
@@ -284,66 +351,52 @@ function makeQuadMeshCollector(nodeName) {
   return { nodeName, addTri, addQuad, addBox, toPrims };
 }
 
-// Samples nearest carpaint surface points to project a curved decal grid (+offset along outward normal)
-function addProjectedDecalGrid(collector, paintVerts, {
-  cols = 8,
-  rows = 5,
-  uvRect,
-  gridPointFn,
-  uvFn,
-  outHint,
-  offset = 0.005,
-  ao = 0.97,
-}) {
-  const pts = [];
-  for (let r = 0; r <= rows; r++) {
-    const vr = r / rows;
-    const row = [];
-    for (let c = 0; c <= cols; c++) {
-      const uc = c / cols;
-      const target = gridPointFn(uc, vr);
-      // IDW over nearest paint vertices within search radius
-      let sx = 0, sy = 0, sz = 0, snx = 0, sny = 0, snz = 0, wSum = 0;
-      let bestD2 = 1e9, bestIdx = 0;
-      for (let i = 0; i < paintVerts.pos.length; i += 3) {
-        const dx = paintVerts.pos[i] - target[0];
-        const dy = paintVerts.pos[i + 1] - target[1];
-        const dz = paintVerts.pos[i + 2] - target[2];
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
-        if (d2 < 0.0036) { // 6 cm neighborhood
-          const nDot = paintVerts.nrm[i] * outHint[0] + paintVerts.nrm[i + 1] * outHint[1] + paintVerts.nrm[i + 2] * outHint[2];
-          if (nDot > 0.25) {
-            const w = 1 / (d2 + 1e-5);
-            sx += paintVerts.pos[i] * w; sy += paintVerts.pos[i + 1] * w; sz += paintVerts.pos[i + 2] * w;
-            snx += paintVerts.nrm[i] * w; sny += paintVerts.nrm[i + 1] * w; snz += paintVerts.nrm[i + 2] * w;
-            wSum += w;
-          }
-        }
+// Clip the graphics to the actual painted triangles. The projected UV only
+// depends on the panel coordinates, never on how dense the vertices are.
+// A small offset avoids depth fighting without faceting the curved door skin.
+function projectGraphic(host, uvRect, axis, sign, minDepth, u0, u1, v0, v1) {
+  const { prims, col } = nodeCollectors[host];
+  const paint = prims.find(p => p.mat === 'paint');
+  const { pos, nrm, idx } = paint;
+  const u = axis === 0 ? 2 : 0, v = axis === 0 ? 1 : 2;
+  const [s0,t0,s1,t1] = uvRect;
+
+  function clip(poly, k, edge, direction) {
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const da = direction * (a[k] - edge), db = direction * (b[k] - edge);
+      if (da >= 0) out.push(a);
+      if (da * db < 0) {
+        const t = da / (da - db);
+        out.push(a.map((x,j) => x + t * (b[j] - x)));
       }
-      let p, n;
-      if (wSum > 0) {
-        n = norm3(snx, sny, snz);
-        p = [sx / wSum + n[0] * offset, sy / wSum + n[1] * offset, sz / wSum + n[2] * offset];
-      } else {
-        n = norm3(...outHint);
-        p = [
-          (bestD2 < 0.02 ? paintVerts.pos[bestIdx] : target[0]) + n[0] * offset,
-          (bestD2 < 0.02 ? paintVerts.pos[bestIdx + 1] : target[1]) + n[1] * offset,
-          (bestD2 < 0.02 ? paintVerts.pos[bestIdx + 2] : target[2]) + n[2] * offset,
-        ];
-      }
-      const [u0, v0, u1, v1] = uvRect;
-      const [uu, vv] = uvFn ? uvFn(uc, vr, u0, v0, u1, v1) : [u0 + (u1 - u0) * uc, v1 + (v0 - v1) * vr];
-      row.push({ p, n, uv: [uu, vv] });
     }
-    pts.push(row);
+    return out;
   }
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const a = pts[r][c], b = pts[r][c + 1], d = pts[r + 1][c + 1], e = pts[r + 1][c];
-      collector.addTri('paint', a.p, b.p, d.p, a.n, b.n, d.n, ao, ao, ao, a.uv, b.uv, d.uv);
-      collector.addTri('paint', a.p, d.p, e.p, a.n, d.n, e.n, ao, ao, ao, a.uv, d.uv, e.uv);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = 3*idx[i], b = 3*idx[i+1], c = 3*idx[i+2];
+    if (sign * (pos[a+axis] + pos[b+axis] + pos[c+axis]) < 3*minDepth ||
+        sign * (nrm[a+axis] + nrm[b+axis] + nrm[c+axis]) < 1.5) continue;
+    let poly = [a,b,c].map(j => [
+      (pos[j+u] - u0) / (u1-u0), (pos[j+v] - v0) / (v1-v0),
+      pos[j+axis] + sign*.0016, nrm[j], nrm[j+1], nrm[j+2], paint.col[j/3],
+    ]);
+    for (let k = 0; k < 2 && poly.length; k++) {
+      poly = clip(clip(poly, k, 0, 1), k, 1, -1);
+    }
+    if (poly.length < 3) continue;
+    const vertices = poly.map(([x,y,d,nx,ny,nz,ao]) => {
+      const p = [];
+      p[u] = u0 + x*(u1-u0);
+      p[v] = v0 + y*(v1-v0);
+      p[axis] = d;
+      return { p, n: norm3(nx,ny,nz), ao, uv: [s0 + x*(s1-s0), t1 + y*(t0-t1)] };
+    });
+    for (let j = 2; j < vertices.length; j++) {
+      const [p,q,r] = [vertices[0], vertices[j-1], vertices[j]];
+      if (Math.abs((q.p[u]-p.p[u])*(r.p[v]-p.p[v]) - (q.p[v]-p.p[v])*(r.p[u]-p.p[u])) < 1e-9) continue;
+      col.addTri('paint', p.p,q.p,r.p, p.n,q.n,r.n, p.ao,q.ao,r.ao, p.uv,q.uv,r.uv);
     }
   }
 }
@@ -397,19 +450,22 @@ function writeGlb(outPath, nodes) {
       const accNrm = accessors.length;
       accessors.push({ bufferView: bvNrm, componentType: 5126, count: nv, type: 'VEC3' });
 
-      // Quantize AO into normalized Uint8 VEC3 (compact, compatible with CarMesh COLOR_0)
-      const colU8 = new Uint8Array(nv * 3);
+      // Four-byte alignment for vertex colours. Undecorated surfaces use
+      // CarMesh's UV_BLANK default instead of storing an identical UV per vertex.
+      const colU8 = new Uint8Array(nv * 4);
       for (let i = 0; i < nv; i++) {
         const v = Math.max(0, Math.min(255, Math.round(pr.col[i] * 255)));
-        colU8[i * 3] = v; colU8[i * 3 + 1] = v; colU8[i * 3 + 2] = v;
+        colU8[i * 4] = colU8[i * 4 + 1] = colU8[i * 4 + 2] = v;
+        colU8[i * 4 + 3] = 255;
       }
       const bvCol = pushBuf(colU8, 34962);
       const accCol = accessors.length;
-      accessors.push({ bufferView: bvCol, componentType: 5121, normalized: true, count: nv, type: 'VEC3' });
-
-      const bvUv = pushBuf(pr.uv, 34962);
-      const accUv = accessors.length;
-      accessors.push({ bufferView: bvUv, componentType: 5126, count: nv, type: 'VEC2' });
+      accessors.push({ bufferView: bvCol, componentType: 5121, normalized: true, count: nv, type: 'VEC4' });
+      const attributes = { POSITION: accPos, NORMAL: accNrm, COLOR_0: accCol };
+      if (pr.uv) {
+        attributes.TEXCOORD_0 = accessors.length;
+        accessors.push({ bufferView: pushBuf(pr.uv, 34962), componentType: 5126, count: nv, type: 'VEC2' });
+      }
 
       // Use Uint16 indices when nv < 65536 (cuts index buffer size in half!)
       const useU16 = nv < 65535;
@@ -419,7 +475,7 @@ function writeGlb(outPath, nodes) {
       accessors.push({ bufferView: bvIdx, componentType: useU16 ? 5123 : 5125, count: idxArr.length, type: 'SCALAR' });
 
       prims.push({
-        attributes: { POSITION: accPos, NORMAL: accNrm, COLOR_0: accCol, TEXCOORD_0: accUv },
+        attributes,
         indices: accIdx,
         material: getMatIdx(pr.mat),
       });
@@ -474,6 +530,7 @@ function writeGlb(outPath, nodes) {
 // ============================================================================
 // MAIN PIPELINE
 // ============================================================================
+await MeshoptSimplifier.ready;
 const tStart = performance.now();
 const { json, acc } = readGlb(SRC_GLB);
 const srcMesh = json.meshes[json.nodes[0].mesh];
@@ -525,11 +582,12 @@ for (const pr of srcMesh.primitives) {
     continue;
   }
 
+  const surface = transformSurface(P, N);
+  const panels = new Map();
+  const { pos: p, nrm: n } = surface;
   for (let k = 0; k < I.length; k += 3) {
     const i0 = I[k] * 3, i1 = I[k + 1] * 3, i2 = I[k + 2] * 3;
-    const p0 = [txBody(P[i0]), tyBody(P[i0 + 1]), tzBody(P[i0 + 2])];
-    const p1 = [txBody(P[i1]), tyBody(P[i1 + 1]), tzBody(P[i1 + 2])];
-    const p2 = [txBody(P[i2]), tyBody(P[i2 + 1]), tzBody(P[i2 + 2])];
+    const p0 = p.subarray(i0, i0+3), p1 = p.subarray(i1, i1+3), p2 = p.subarray(i2, i2+3);
     const cx = (p0[0] + p1[0] + p2[0]) / 3;
     const cy = (p0[1] + p1[1] + p2[1]) / 3;
     const cz = (p0[2] + p1[2] + p2[2]) / 3;
@@ -555,14 +613,16 @@ for (const pr of srcMesh.primitives) {
       }
     }
 
-    const n0 = norm3(N[i0], N[i0 + 1], N[i0 + 2]);
-    const n1 = norm3(N[i1], N[i1 + 1], N[i1 + 2]);
-    const n2 = norm3(N[i2], N[i2 + 1], N[i2 + 2]);
-    const ny = (n0[1] + n1[1] + n2[1]) / 3;
+    const ny = (n[i0 + 1] + n[i1 + 1] + n[i2 + 1]) / 3;
 
     // Classify triangle into one of the 9 crash-part groups
     let grp = 'body_shell';
-    if (Math.abs(cx) > 0.88 && cy > 0.90 && cz > 0.52 && cz < 0.98) {
+    if (mat === 'glass') {
+      // Both skins of a front window belong to its door all the way to
+      // the roof. Slicing at X=.73 leaves a saw-tooth transparency seam.
+      const nx = (n[i0] + n[i1] + n[i2]) / 3;
+      if (cz > -.30 && Math.abs(nx) > .7) grp = cx > 0 ? 'door_L' : 'door_R';
+    } else if (Math.abs(cx) > 0.88 && cy > 0.90 && cz > 0.52 && cz < 0.98) {
       grp = cx > 0 ? 'ext_mirror_L' : 'ext_mirror_R';
     } else if ((cz > 2.20 && cy < 0.66) || (Math.abs(cx) > 0.82 && cz > 1.85 && cy > 0.36 && cy < 0.65 && mat !== 'paint')) {
       grp = 'front_bumper';
@@ -572,92 +632,38 @@ for (const pr of srcMesh.primitives) {
       grp = 'hood';
     } else if (mat === 'paint' && ny > 0.45 && Math.abs(cx) < 0.78 && cy > 0.94 && cz < -1.62 && cz > -2.33) {
       grp = 'trunk';
-    } else if (Math.abs(cx) > 0.73 && cy > 0.28 && cy < 1.42 && cz > -0.14 && cz < 0.94 && mat !== 'interior_dark') {
+    } else if (Math.abs(cx) > 0.73 && cy > .375 - .012*cz && cy < 1.42 &&
+               cz > COACH_DOOR.seam && cz < COACH_DOOR.front && mat !== 'interior_dark') {
+      // Leave the fixed black rocker below the painted door skin on the body.
       grp = cx > 0 ? 'door_L' : 'door_R';
     }
 
-    addTriToBucket(partBuckets[grp], mat, { p0, p1, p2, n0, n1, n2 });
+    const key = grp + '/' + mat;
+    if (!panels.has(key)) panels.set(key, {grp, mat, indices: []});
+    panels.get(key).indices.push(I[k], I[k+1], I[k+2]);
+  }
+  for (const {grp, mat, indices} of panels.values()) {
+    simplifyPanel(partBuckets[grp], surface, indices, rawMat, I.length, mat);
   }
 }
 
-// Decimate each body part & wheel bucket
 const outNodes = [];
-let paintSurface = null;
 const nodeCollectors = {};
-
 for (const grp of BODY_GROUPS) {
-  const prims = [];
-  for (const [mat, triList] of partBuckets[grp].entries()) {
-    const dec = decimatePartTriangles(triList, mat, false);
-    if (dec) {
-      prims.push(dec);
-      if (grp === 'body_shell' && mat === 'paint') paintSurface = dec;
-    }
-  }
-  const col = makeQuadMeshCollector(grp);
-  nodeCollectors[grp] = { prims, col };
+  const prims = Array.from(partBuckets[grp].values(), ({mat, pos, nrm, idx, col}) => ({
+    mat, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm),
+    idx: Uint32Array.from(idx), col: Float32Array.from(col),
+  }));
+  partBuckets[grp].clear();
+  nodeCollectors[grp] = { prims, col: makeQuadMeshCollector(grp) };
 }
 
-// Merge decimated paint vertices across body_shell, door_L, door_R, hood for surface-fitted decals
-const collectPaintVerts = (grps) => {
-  const pos = [], nrm = [];
-  for (const g of grps) {
-    for (const pr of nodeCollectors[g].prims) {
-      if (pr.mat !== 'paint') continue;
-      for (let i = 0; i < pr.pos.length; i++) { pos.push(pr.pos[i]); nrm.push(pr.nrm[i]); }
-    }
-  }
-  return { pos: new Float32Array(pos), nrm: new Float32Array(nrm) };
-};
-const allPaint = collectPaintVerts(['body_shell', 'door_L', 'door_R', 'hood', 'trunk']);
-
-// ============================================================================
-// ADD "君安驾校" SURFACE-FITTED DECALS, YELLOW COACH PLATES, LIGHTBOX & UNDERBODY
-// ============================================================================
-// 1. Front doors ("君安驾校") placed in door_L / door_R so they fly off with doors!
-addProjectedDecalGrid(nodeCollectors.door_L.col, allPaint, {
-  cols: 8, rows: 4,
-  uvRect: UV_DOOR_FRONT,
-  outHint: [1, 0.08, 0],
-  // Blender Left (+X): front (+Z) is viewer LEFT (u0), rear (-Z) is viewer RIGHT (u1)
-  gridPointFn: (u, v) => [0.92, 0.655 + v * 0.255, 0.85 - u * 0.90],
-  uvFn: (u, v, u0, v0, u1, v1) => [u0 + (u1 - u0) * u, v1 + (v0 - v1) * v],
-});
-addProjectedDecalGrid(nodeCollectors.door_R.col, allPaint, {
-  cols: 8, rows: 4,
-  uvRect: UV_DOOR_FRONT,
-  outHint: [-1, 0.08, 0],
-  // Blender Right (-X): rear (-Z) is viewer LEFT (u0), front (+Z) is viewer RIGHT (u1)
-  gridPointFn: (u, v) => [-0.92, 0.655 + v * 0.255, -0.05 + u * 0.90],
-  uvFn: (u, v, u0, v0, u1, v1) => [u0 + (u1 - u0) * u, v1 + (v0 - v1) * v],
-});
-
-// 2. Rear doors ("教练车 095") placed in body_shell
-addProjectedDecalGrid(nodeCollectors.body_shell.col, allPaint, {
-  cols: 6, rows: 4,
-  uvRect: UV_DOOR_REAR,
-  outHint: [1, 0.08, 0],
-  gridPointFn: (u, v) => [0.92, 0.665 + v * 0.245, -0.20 - u * 0.74],
-  uvFn: (u, v, u0, v0, u1, v1) => [u0 + (u1 - u0) * u, v1 + (v0 - v1) * v],
-});
-addProjectedDecalGrid(nodeCollectors.body_shell.col, allPaint, {
-  cols: 6, rows: 4,
-  uvRect: UV_DOOR_REAR,
-  outHint: [-1, 0.08, 0],
-  gridPointFn: (u, v) => [-0.92, 0.665 + v * 0.245, -0.94 + u * 0.74],
-  uvFn: (u, v, u0, v0, u1, v1) => [u0 + (u1 - u0) * u, v1 + (v0 - v1) * v],
-});
-
-// 3. Hood ("君安驾校 · 普桑教练车") placed in hood
-addProjectedDecalGrid(nodeCollectors.hood.col, allPaint, {
-  cols: 6, rows: 4,
-  uvRect: UV_HOOD,
-  outHint: [0, 1, 0.1],
-  // Standing in front looking at hood: viewer LEFT = -X (Blender), viewer RIGHT = +X (Blender), top v0 = windshield (z=1.22), bottom v1 = nose (z=1.84)
-  gridPointFn: (u, v) => [-0.55 + u * 1.10, 0.98, 1.84 - v * 0.62],
-  uvFn: (u, v, u0, v0, u1, v1) => [u0 + (u1 - u0) * u, v1 + (v0 - v1) * v],
-  offset: 0.006,
-});
+// Graphic bounds in body metres. Keep decals attached to their painted host.
+projectGraphic('door_L', UV_DOOR_FRONT, 0,  1, .85,  .85, -.115, .655, .91);
+projectGraphic('door_R', UV_DOOR_FRONT, 0, -1, .85, -.115,  .85, .655, .91);
+projectGraphic('body_shell', UV_DOOR_REAR, 0,  1, .85, -.32, -.985, .665, .91);
+projectGraphic('body_shell', UV_DOOR_REAR, 0, -1, .85, -.985, -.32, .665, .91);
+projectGraphic('hood', UV_HOOD, 1, 1, .83, -.55, .55, 1.84, 1.22);
 
 // 4. Rear trunk badge strip ("上海大众 · 君安驾校 · SANTANA") right above taillights & plate
 {
@@ -735,7 +741,7 @@ for (const grp of BODY_GROUPS) {
 for (let wi = 0; wi < WHEEL_DEFS.length; wi++) {
   const prims = [];
   for (const [mat, triList] of wheelBuckets[wi].entries()) {
-    const dec = decimatePartTriangles(triList, mat, true);
+    const dec = decimateWheel(triList, mat);
     if (dec) prims.push(dec);
   }
   outNodes.push({ name: WHEEL_DEFS[wi].name, translation: WHEEL_DEFS[wi].piv, prims });

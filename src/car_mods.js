@@ -1,9 +1,9 @@
 // Procedural 3D Garage Modification Attachments & Multi-Vehicle Builder for WeChat Mini Game
-// Generates low-poly (< 800 tris total) attachments in the exact 10-float CarMesh vertex layout
-// and merges them into chassis group 0 so the entire modded car renders in a single VAO (iOS virtual-VAO safe).
+// The 095 and the legacy fleet share the same interleaved CarMesh layout and VAO.
 
-import { MAT_ID, UV_BLANK, buildJetta95, createDecalAtlas } from './jetta95.js';
+import { MAT_ID, UV_BLANK, buildJetta95 } from './jetta95.js';
 import { buildSantana } from './santana.js';
+import { buildCoachKits } from './coach_kits.js';
 
 function makeModBuilder() {
   const verts = [];
@@ -66,7 +66,17 @@ function makeModBuilder() {
   return { verts, idx, addBox, addCylinderY };
 }
 
-export function buildModAttachments(attachments = null) {
+export function buildModAttachments(attachments = null, procedural = false) {
+  if (attachments?.coachLevels) {
+    const kit = buildCoachKits(attachments.coachLevels, procedural);
+    if (!attachments.cosmeticId) return kit;
+    const skin = buildModAttachments({ cosmeticId: attachments.cosmeticId });
+    const verts = new Float32Array(kit.verts.length + skin.verts.length);
+    verts.set(kit.verts);
+    verts.set(skin.verts,kit.verts.length);
+    for (const i of skin.idx) kit.idx.push(kit.verts.length / 10 + i);
+    return { verts, idx:kit.idx, rims:kit.rims };
+  }
   const b = makeModBuilder();
   if (!attachments) return { verts: new Float32Array(0), idx: [] };
 
@@ -110,10 +120,9 @@ export function buildModAttachments(attachments = null) {
     b.addBox(0, 1.00, 1.81, 0.17, 0.045, 0.025, MAT_ID.lens_red, 0.95);
   }
   if (engineTier >= 3) {
-    // Quad exhaust + sleek black trunk lip spoiler
+    // Quad exhaust
     b.addBox(0.46, 0.24, -2.42, 0.042, 0.042, 0.12, MAT_ID.chrome, 0.95);
     b.addBox(0.34, 0.24, -2.42, 0.042, 0.042, 0.12, MAT_ID.chrome, 0.95);
-    b.addBox(0, 0.97, -2.26, 0.78, 0.025, 0.09, MAT_ID.black, 0.85);
   }
 
   // 3. Auxiliary Fuel Tank: 90s red LPG gas cylinders strapped on rear deck (Lv.3 / Lv.6 / Lv.9)
@@ -134,19 +143,12 @@ export function buildModAttachments(attachments = null) {
     b.addBox(0, 1.03, -2.44, 0.10, 0.045, 0.06, MAT_ID.lens_amber, 0.98);
   }
 
-  // 4. P8 Roof / Wing Cosmetics
+  // 4. Roof cosmetics
   if (cosmeticId === 'skin_neon_sign') {
     // 90s Guangzhou neon roof lightbox
     b.addBox(0, 1.33, 0.08, 0.42, 0.024, 0.16, MAT_ID.black, 0.82);
     b.addBox(0, 1.44, 0.08, 0.40, 0.095, 0.09, MAT_ID.lens_amber, 0.98);
     b.addBox(0, 1.54, 0.08, 0.42, 0.022, 0.10, MAT_ID.lens_red, 0.96);
-  } else if (cosmeticId === 'skin_duster_wing') {
-    // Exaggerated GT rear wing + red/amber feather-duster accents
-    b.addBox(-0.56, 1.12, -2.14, 0.028, 0.20, 0.11, MAT_ID.black, 0.85);
-    b.addBox(0.56, 1.12, -2.14, 0.028, 0.20, 0.11, MAT_ID.black, 0.85);
-    b.addBox(0, 1.32, -2.18, 0.92, 0.028, 0.16, MAT_ID.lens_red, 0.95);
-    b.addBox(-0.92, 1.32, -2.18, 0.025, 0.11, 0.18, MAT_ID.lens_amber, 0.96);
-    b.addBox(0.92, 1.32, -2.18, 0.025, 0.11, 0.18, MAT_ID.lens_amber, 0.96);
   } else if (cosmeticId === 'skin_speaker_horn') {
     // Roof rack + twin street-stall megaphone horns
     b.addBox(0, 1.33, 0.04, 0.56, 0.022, 0.24, MAT_ID.black, 0.82);
@@ -162,44 +164,49 @@ export function buildModAttachments(attachments = null) {
   };
 }
 
+// The original tyres are material 3 in both sources. Replace the metal
+// centre in each wheel draw range, never attach a rigid disc to the body.
+export function fitCoachRims(vertices, wheels, rims) {
+  const offset=(vertices.length-rims.verts.length)/10;
+  vertices.set(rims.verts,offset*10);
+  return wheels.map(w=>{
+    const idx=[];
+    for(let i=0;i<w.idx.length;i+=3){
+      if(vertices[w.idx[i]*10+6]%32===3)idx.push(w.idx[i],w.idx[i+1],w.idx[i+2]);
+    }
+    for(const v of (w.piv[0]<0?rims.left:rims.right))idx.push(offset+v);
+    return {...w,idx};
+  });
+}
+
 export function mergeAttachmentsIntoProcedural(baseData, attachments) {
-  const mod = buildModAttachments(attachments);
+  const mod = buildModAttachments(attachments, true);
   if (!mod.idx.length) return baseData;
   const baseV = baseData.verts;
   const baseCount = baseV.length / 10;
-  const mergedV = new Float32Array(baseV.length + mod.verts.length);
+  const mergedV = new Float32Array(baseV.length + mod.verts.length + (mod.rims?.verts.length||0));
   mergedV.set(baseV, 0);
   mergedV.set(mod.verts, baseV.length);
 
-  const opaque = baseData.opaque.map((arr, g) => {
-    if (g !== 0) return arr;
-    const out = Array.from(arr);
-    for (let i = 0; i < mod.idx.length; i++) out.push(baseCount + mod.idx[i]);
-    return out;
-  });
+  const opaque = baseData.opaque.slice();
+  for (const i of mod.idx) {
+    const g = mod.verts[i * 10 + 6] >> 5;
+    if (opaque[g] === baseData.opaque[g]) opaque[g] = Array.from(opaque[g]);
+    opaque[g].push(baseCount + i);
+  }
 
   return {
     verts: mergedV,
     opaque,
     verre: baseData.verre,
-    wheels: baseData.wheels,
+    wheels: mod.rims ? fitCoachRims(mergedV,baseData.wheels,mod.rims) : baseData.wheels,
     decalCanvas: baseData.decalCanvas,
   };
 }
 
-export function buildVehicleProceduralMesh(cfg) {
-  const base = cfg && cfg.meshKind === 'jetta95' ? buildJetta95() : buildSantana();
-  const merged = mergeAttachmentsIntoProcedural(base, cfg ? cfg.attachments : null);
-  let decalCanvas = merged.decalCanvas;
-  if (cfg && cfg.decal && typeof document !== 'undefined' && typeof document.createElement === 'function') {
-    try {
-      decalCanvas = createDecalAtlas(cfg.decal);
-    } catch {
-      // Keep base decal in headless test environments
-    }
-  }
-  return {
-    ...merged,
-    decalCanvas,
-  };
+export function buildVehicleProceduralMesh(cfg, showroom = false) {
+  // Unmarked showroom variants need neither a school sign nor a 1024² decal atlas.
+  const roofSign = !showroom || cfg?.vehicleId === 'santana_coach' || cfg?.vehicleId === 'crown_taxi';
+  const build = cfg?.meshKind === 'jetta95' ? buildJetta95 : buildSantana;
+  return mergeAttachmentsIntoProcedural(build(roofSign, cfg?.decal), cfg?.attachments);
 }

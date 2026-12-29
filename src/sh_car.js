@@ -1,6 +1,8 @@
 // Voiture tracée au rayon dans sa boîte englobante : un coupé fastback original.
 import { HEAD, COMMON } from './sh_common.js';
 
+export const SHAPES = [[0, 0.03, 0], [1, 0.04, 0], [2, 0.34, 0], [1, 0.10, 0]];
+
 export const CAR_VS = HEAD + `
 layout(location=0) in vec3 aPos;
 uniform mat4 uViewProj;
@@ -122,41 +124,104 @@ vec3 dessousCaisse(vec2 q, mat3 rot, vec3 V, float vis, vec3 teinte){
   return mix(col, vec3(0.085, 0.080, 0.076) * (SUN_E * max(dot(normalize(rot[1]), -uSunDir), 0.0) * vis + ambient(-rot[1])), sat(gPx / 0.03 - 0.6));
 }
 
-// Verre brisé : une toile autour du point de choc (fêlures rayonnantes qui serpentent, anneaux interrompus d'un secteur à l'autre),
-// du verre pilé blanchi autour de l'impact et un trou déchiqueté en son centre. u : position sur la vitre (m).
-// Rend la blancheur des fêlures ; trou : 1 là où le verre est parti.
-float verreBrise(vec2 u, float graine, out float trou){
-  vec3 hz = hash32(vec2(graine * 57.3 + 1.7, graine * 13.1 + 4.2));
-  vec2 d = u - (hz.xy - 0.5) * vec2(0.50, 0.14);
-  float r = length(d) + 1e-4, a = atan(d.y, d.x + 1e-6);
-  const float NA = 17.0;
-  float aa = (a / 6.2832 + 0.5) * NA + 0.5 * sin(a * 3.0 + graine * 40.0);
-  // fêlures rayonnantes : une sur trois file jusqu'au bord de la vitre, les autres s'arrêtent en route
-  float ib = floor(aa + 0.5), hb = hash11(mod(ib, NA) * 3.7 + graine * 91.0);
-  float da = abs(aa - ib + 0.34 * (vnoise(vec2(r * 11.0, mod(ib, NA) * 7.31 + graine * 5.0)) - 0.5)) * r * 6.2832 / NA;
-  float lon = hb > 0.62 ? 9.0 : 0.10 + 0.42 * hb;
-  float w = trait(da, 0.0010 + 0.0012 * hb) * smoothstep(lon, lon * 0.8, r);
-  // anneaux : des arcs d'un rayon à l'autre, décalés d'un secteur au suivant, de plus en plus lâches en s'éloignant
-  float is = mod(floor(aa), NA);
-  float rc = pow(r, 0.75) * 30.0 + hash11(is * 5.1 + graine * 31.0) * 3.0;
-  float dr = abs(fract(rc) - 0.5) * pow(r, 0.25) / 22.5;
-  w = max(w, trait(dr, 0.0009) * step(0.42, hash21(vec2(is, floor(rc)) + graine * 7.0)) * smoothstep(0.36, 0.20, r));
-  // verre pilé autour de l'impact, trou en dents de scie au centre
-  float rz = 0.050 + 0.045 * hz.z;
-  float rt = rz * (0.30 + 0.60 * abs(fract(aa) - 0.5) + 0.55 * vnoise(vec2(a * 2.3, graine * 3.0))) * step(0.45, fract(graine * 23.7));      // pas toujours percé
-  trou = sat((rt - r) / gPx + 0.5);
-  float pile = smoothstep(rz * 2.3, rz * 0.9, r);
-  w = max(w, pile * (0.45 + 0.55 * vnoise(u * 310.0)));
-  w = max(w, trait(r - rt, 0.0022));                               // tranche du verre au bord du trou
-  return sat(w + 0.10 * exp(-r * r * 16.0));
+// Local soot is applied after shading, so only the scorched clear coat loses its gloss.
+float burnDistance(vec3 delta){
+  vec3 q = delta * vec3(1.02,2.45,1.26);
+  return dot(q,q);
 }
-// Vitre latérale en verre trempé : elle se couvre d'un réseau serré de petits dés qui la blanchit, et tombe par pans entiers.
-float verrePile(vec2 u, float graine, out float trou){
-  float bl = vnoise(u * 5.5 + graine * 37.0) * 0.62 + vnoise(u * 13.0 + graine * 11.0 + 5.0) * 0.26 + vnoise(u * 70.0 + 2.0) * 0.12;      // bords déchiquetés
-  trou = sat((bl - 0.50) / (4.0 * gPx) + 0.5);
-  vec2 w = u + 0.012 * vec2(vnoise(u * 40.0 + 3.0), vnoise(u * 40.0 + 9.0));
-  float des = max(raies((w.x + 0.4 * w.y) / 0.011, 0.18, 0.011), raies((w.y - 0.3 * w.x) / 0.012, 0.18, 0.012));
-  return sat(max(0.26 + 0.42 * des + 0.26 * vnoise(u * 90.0), 0.95 - abs(bl - 0.50) / 0.03));
+// p is in vehicle space. zone: tank -1, cabin 0, engine 1, several small fires 2.
+vec3 sootPaint(vec3 paint, vec3 light, vec3 p, float zone, float soot){
+  if (soot <= 0.0) return paint;
+  bool blast = zone > 1.5;
+  const vec3 engine = vec3(0.08,0.91,1.50), tank = vec3(-0.16,0.89,-1.78), cabin = vec3(0.17,1.31,-0.18);
+  float d2 = burnDistance(p - (zone > 0.5 ? engine : zone < -0.5 ? tank : cabin));
+  if (blast) d2 = min(d2, min(burnDistance(p - tank), burnDistance(p - cabin)));
+  if (d2 >= 1.30) return paint;
+  vec2 u = vec2(p.x + p.y * 0.63, p.z - p.y * 0.74);
+  float ash = vnoise(u * 4.6) * 0.69 + vnoise(u * 23.0 + 7.6) * 0.31;
+  float edge = d2 + (ash - 0.5) * 0.56;
+  float k = soot * (1.0 - smoothstep(0.01, blast ? 0.83 : 1.0, edge));
+  vec3 carbon = vec3(0.020,0.015,0.012) * light * (0.66 + ash);
+  return mix(paint, carbon, k * 0.94);
+}
+
+// Fracture channels: scattered light, specular edges, open area.
+vec3 laminatedGlass(vec2 uv, float seed, float hitX, float level){
+  vec3 h = hash32(vec2(seed * 31.0, seed * 67.0 + 1.0));
+  vec2 d = uv - vec2(0.46 * hitX, 0.0) - (h.xy - 0.5) * vec2(0.23, 0.13);
+  float r = max(length(d), 0.0001);
+  float a = atan(d.y, d.x + 1e-6);
+  float severe = step(1.5, level);
+  // Vary the angle, length and branching point of each radial fracture.
+  const float N = 13.0;
+  float ray = (a / 6.2831853 + 0.5) * N + seed * 4.0;
+  float id = floor(ray + 0.5);
+  vec3 k = hash32(vec2(mod(id, N), 39.1 * seed));
+  vec2 jitter = ntex(vec2(r * 29.0, mod(id,N) * 9.0 + seed * 35.0)).rg - 0.5;
+  float line = (ray - id + (k.x - 0.5) * 0.53) * r * 0.4833
+             + (jitter.x + 0.4 * jitter.y) * min(0.015, r * 0.17)
+             + (k.z - 0.5) * 0.26 * max(0.0, r - 0.09 - k.y * 0.12);
+  float reach = 0.10 + 0.68 * k.y * k.y + 0.21 * severe;
+  float endFade = 1.0 - smoothstep(reach * 0.70, reach, r);
+  float w = mix(0.00085, 0.0019, k.z) + severe * 0.00055;
+  float mainLine = trait(line, w) * endFade;
+  float fork = r - (0.048 + k.z * 0.16);
+  float branch = trait(line + (k.x - 0.5) * 0.85 * fork + jitter.y * 0.004, w * 0.64)
+               * step(0.0, fork) * (1.0 - smoothstep(0.03, 0.18, fork)) * endFade;
+  // Interrupted links between spokes. Vary spacing and inclination by sector.
+  float pitch = 0.024 + k.y * 0.034;
+  float band = (r + line * (k.z - 0.5) * 1.6 + jitter.y * 0.012) / pitch + k.z;
+  vec3 stopAt = hash32(vec2(mod(id,N),floor(band)) + seed);
+  float bend = (stopAt.y - 0.5) * 0.51 + (stopAt.z - 0.5) * (ray - id) * 0.85;
+  float link = trait((fract(band) - 0.5 + bend) * pitch, 0.00105)
+             * step(0.48 - 0.14 * severe, stopAt.x)
+             * (1.0 - smoothstep(0.08, 0.26 + 0.11 * severe, r));
+  float cut = max(max(mainLine, branch), link);
+  float grit = vnoise(uv * 115.0 + seed * 7.0);
+  float core = 1.0 - smoothstep(0.005, 0.038 + 0.037 * severe, r + (grit - 0.5) * 0.046);
+  float chip = 0.034 * severe * (0.55 + k.x * 0.58 + grit * 0.54);
+  float hole = severe * bord(chip - r);
+  float rim = severe * trait(r - chip, 0.0025);
+  return vec3(sat(0.65 * cut + core * (0.28 + 0.54 * grit)),
+              max(rim, cut * (0.23 + 0.77 * k.y)), hole);
+}
+
+// Toughened windows break into small, non-periodic cells. Only compute the
+// cell boundaries up close and on glass still attached to the frame.
+vec3 sideGlass(vec2 uv, float seed, float level, float seal){
+  vec2 q = uv + seed * vec2(17.0, 9.0);
+  float cluster = 0.68 * vnoise(q * 7.0) + 0.32 * vnoise(q * 35.0);
+  float broken = step(1.5, level);
+  float edge = seal - (0.009 + 0.108 * cluster * cluster * cluster);
+  float hole = broken * bord(edge);
+  if (hole >= 1.0) return vec3(0.0,0.0,1.0);
+  float rim = broken * trait(edge, 0.003);
+  float lod = 1.0 - smoothstep(0.008,0.024,gPx);
+  float seam = 0.0, facet = 0.5;
+  if (lod > 0.0) {
+    vec2 site = q * 39.0;
+    vec2 cell = floor(site), f = fract(site);
+    float nearD = 5.0, nextD = 5.0;
+    for (int j=-1;j<=1;j++) for (int i=-1;i<=1;i++) {
+      vec2 off = vec2(float(i),float(j));
+      vec3 h = hash32(cell + off);
+      vec2 delta = off + 0.13 + 0.74 * h.xy - f;
+      float d2 = dot(delta,delta);
+      nextD = min(nextD, max(nearD,d2));
+      if (d2 < nearD) { nearD = d2; facet = h.z; }
+    }
+    seam = trait((nextD - nearD) * 0.013, 0.0009) * lod;
+  }
+  float frost = (0.025 + 0.14 * cluster + 0.46 * seam) * (0.42 + 0.83 * facet);
+  return vec3(sat(frost + rim * 0.5), max(rim,seam * facet + 0.22 * step(0.93,facet) * lod), hole);
+}
+
+// Bright cut edges catch light selectively. Leave the original reflection
+// and cabin visible between cracks instead of covering them in white.
+vec3 glassEdges(vec3 base, vec3 fracture, vec3 light, float sun, float facing){
+  float glint = fracture.y * (0.12 + 0.43 * (1.0 - facing) + 1.6 * sun);
+  return mix(base, vec3(0.62,0.77,0.79) * light * 0.60, fracture.x)
+       + vec3(0.91,0.99,1.0) * glint;
 }
 `;
 // <<< DÉTAIL
@@ -754,6 +819,7 @@ void main(){
     float flake = step(0.955, fk) * pow(max(dot(fn, normalize(V + uSunDir)), 0.0), 26.0);
     col += SUN_E * flake * 0.9 * vis * mix(0.12, 1.0, hero) * lustre * (1.0 - st) * (1.0 - smoothstep(0.0025, 0.0060, fwidth(p.x) + fwidth(p.z)));
     col *= 1.0 - 0.75 * seam;
+    if (uDmgOn > 0.5) col = sootPaint(col, SUN_E * ndl * vis + ambient(nW), p, uCrush2.w, uCrashD.w);
     col = mix(col, envN * 0.7, (1.0 - smoothstep(0.011, 0.016, length(vec2(p.x, p.z + 2.19)))) * up);
     // Hood & trunk seams on sedans / rear hatch on minibus
     float lidL = trait(abs(sdR2(vec2(p.x, p.z - 1.735), vec2(0.775, 0.545), 0.07)), 0.0045) * (1.0 - brk);
@@ -943,22 +1009,17 @@ void main(){
         }
         col = ct * lumT;
       }
-      // verre brisé (remplace le pavage régulier) : toile de fêlures autour d'un point de choc, verre pilé, trou qui laisse voir l'habitacle ;
-      // vitres latérales tombées : il en reste des dents dans le joint
       if (uCrashC.y > 0.5 && gl > 0.5) {
         bool lat = side >= max(rwin, wsh);
-        vec3 lumV = ambient(nW) + SUN_E * (0.25 + ndl * vis);
-        if (lat && (p.x < 0.0 ? uParts.z : uParts.w) > 0.5 && p.z > zP2 - 0.03) col = habV;       // la porte est partie avec sa vitre
-        else if (lat && uCrashC.y > 1.5) {
-          float kd = p.z * 34.0 + 2.0 * vnoise(vec2(p.z * 9.0, 3.0));
-          float reste = min(min(p.y - 0.955, 1.225 + uShape.y - p.y), abs(p.z - zB) - 0.03) - (1.0 - 2.0 * abs(fract(kd) - 0.5)) * (0.004 + 0.075 * pow(hash11(floor(kd) + 7.0 * sign(p.x)), 3.0));
-          col = mix(habV, vec3(0.80, 0.86, 0.84) * lumV * (0.30 + 0.45 * vnoise(p.zy * 300.0)), bord(-reste) * 0.85);
-        } else {
-          vec2 uv = lat ? vec2(p.z - (p.z > zB ? 0.18 : -0.74), p.y - 1.09) : (wsh >= rwin ? vec2(p.x, (p.y - 1.10) * 1.9) : vec2(p.x, uShape.x < 0.5 ? p.z + 1.08 : (p.y - 1.10 - 0.5 * uShape.y) * 1.6));
-          float trouV, grV = gCarId + (lat ? 0.37 + 0.11 * sign(p.x) + (p.z > zB ? 0.0 : 0.23) : (wsh >= rwin ? 0.0 : 0.71)) + fract(uDmgA.x * 3.1 + uDmgA.z * 1.7);
-          float fel = lat ? verrePile(uv, grV, trouV) : verreBrise(uv, grV, trouV);
-          col = mix(col, vec3(0.80, 0.86, 0.84) * lumV * 0.62 + SUN_E * pow(max(dot(R, uSunDir), 0.0), 14.0) * 0.5 * vis, fel);
-          col = mix(col, habV, trouV);
+        if (lat && (p.x < 0.0 ? uParts.z : uParts.w) > 0.5 && p.z > zP2 - 0.03) col = habV;
+        else {
+          float seed = uParts2.z + (lat ? 0.37 + 0.11 * sign(p.x) : (wsh >= rwin ? 0.0 : 0.71));
+          float seal = min(p.y - 0.95, abs(p.z - zB) - 0.03);
+          vec2 uv = vec2(p.x, (p.y - 1.10 - 0.5 * uShape.y) * (isVan ? 1.15 : 1.68));
+          vec3 fracture = lat ? sideGlass(p.zy, seed, uCrashC.y, seal)
+                              : laminatedGlass(uv, seed, uParts2.w, uCrashC.y);
+          vec3 light = ambient(nW) + SUN_E * (0.16 + ndl * vis);
+          col = mix(glassEdges(col, fracture, light, pow(max(dot(R,uSunDir),0.0),14.0)*vis, ndv), habV, fracture.z);
         }
       }
       // <<< DÉTAIL

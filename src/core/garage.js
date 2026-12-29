@@ -193,12 +193,6 @@ export const COSMETIC_DEFS = Object.freeze([
     desc: '车顶复古霓虹自发光灯牌',
   }),
   Object.freeze({
-    id: 'skin_duster_wing',
-    name: '鸡毛掸子尾翼',
-    price: 18000,
-    desc: '复古夸张尾翼+鲜红掸子饰条',
-  }),
-  Object.freeze({
     id: 'skin_speaker_horn',
     name: '大排档高音喇叭',
     price: 24000,
@@ -235,7 +229,8 @@ export function buildVehicleRuntimeConfig(state, { trialVehicleId = null, tuning
   const insLv = clampInt(up.insurance ?? 1, 1, MAX_UPGRADE_LV);
 
   const vehicle = getVehicleDef(trialVehicleId || (state && state.selectedVehicleId) || 'santana_coach');
-  const cosmeticId = (state && state.equippedCosmeticId) || null;
+  // Replays can supply an older build directly, bypassing GarageManager._load.
+  const cosmeticId = COSMETIC_DEFS.find(c => c.id === state?.equippedCosmeticId)?.id ?? null;
 
   const maxHp = Math.round(vehicle.baseHp + 15 * (armorLv - 1));
   const armorMitigation = Number((0.03 * (armorLv - 1)).toFixed(4));
@@ -260,6 +255,7 @@ export function buildVehicleRuntimeConfig(state, { trialVehicleId = null, tuning
   const comboGraceSec = Number((2.4 + 0.15 * (insLv - 1)).toFixed(2));
 
   const globalDmgMult = (tuning && typeof tuning.globalHpDamageMult === 'number') ? tuning.globalHpDamageMult : 1.0;
+  const upgrades = Object.freeze({ armor: armorLv, engine: engineLv, tank: tankLv, insurance: insLv });
 
   return Object.freeze({
     vehicleId: vehicle.id,
@@ -271,12 +267,7 @@ export function buildVehicleRuntimeConfig(state, { trialVehicleId = null, tuning
     paint2: vehicle.paint2,
     decal: vehicle.decal,
     isTrial: !!trialVehicleId,
-    upgrades: Object.freeze({
-      armor: armorLv,
-      engine: engineLv,
-      tank: tankLv,
-      insurance: insLv,
-    }),
+    upgrades,
     maxHp,
     armorMitigation,
     sideGlanceMitigation: vehicle.sideGlanceMitigation,
@@ -300,7 +291,8 @@ export function buildVehicleRuntimeConfig(state, { trialVehicleId = null, tuning
     auraSlowLightCars: vehicle.auraSlowLightCars,
     sparkStyle: vehicle.sparkStyle,
     globalHpDamageMult: globalDmgMult,
-    attachments: Object.freeze({
+    // Keep the original three-tier lookup for the rest of the fleet.
+    attachments: Object.freeze(vehicle.id === 'santana_coach' ? { coachLevels: upgrades, cosmeticId } : {
       bullbarTier: visualTierOf(armorLv),
       engineTier: visualTierOf(engineLv),
       tankTier: visualTierOf(tankLv),
@@ -324,6 +316,7 @@ export class GarageManager {
       coins: 0,
       totalEarned: 0,
       runs: 0,
+      driver: {},
       selectedVehicleId: 'santana_coach',
       ownedVehicles: ['santana_coach'],
       ownedCosmetics: [],
@@ -354,6 +347,7 @@ export class GarageManager {
         coins: Math.max(0, Math.round(Number(parsed.coins) || 0)),
         totalEarned: Math.max(0, Math.round(Number(parsed.totalEarned) || 0)),
         runs: Math.max(0, Math.floor(Number(parsed.runs) || 0)),
+        driver: parsed.driver && typeof parsed.driver === 'object' ? parsed.driver : {},
         selectedVehicleId: selected,
         ownedVehicles: ownedV,
         ownedCosmetics: ownedC,
@@ -384,6 +378,15 @@ export class GarageManager {
   }
 
   get coins() { return this.state.coins; }
+
+  // Store the claim marker and coins in one save. A bonus isn't another run.
+  saveDriver(driver, bonus = 0) {
+    const amount = Math.max(0, Math.floor(Number(bonus) || 0));
+    this.state.driver = driver;
+    this.state.coins += amount;
+    this.state.totalEarned += amount;
+    this._save();
+  }
   get upgrades() { return this.state.upgrades; }
   get selectedVehicleId() { return this.state.selectedVehicleId; }
 
@@ -451,7 +454,8 @@ export class GarageManager {
       newLv: this.state.upgrades[partId],
       spent: free ? 0 : info.cost,
       coins: this.state.coins,
-      tierChanged: visualTierOf(this.state.upgrades[partId]) !== visualTierOf(info.lv),
+      tierChanged: (this.trialVehicleId || this.selectedVehicleId) === 'santana_coach' ||
+        visualTierOf(this.state.upgrades[partId]) !== visualTierOf(info.lv),
     };
   }
 

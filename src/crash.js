@@ -238,7 +238,13 @@ export class Crash {
   velWorld(th, vs, vd, out) { out.vx = Math.sin(th) * vs + Math.cos(th) * vd; out.vz = Math.cos(th) * vs - Math.sin(th) * vd; return out; }
   // voiture intacte ou garée, vue comme un obstacle fixe dans sa file
   kin(i) { return this._kin[i] || (this._kin[i] = { cs: 0, cd: 0, s: 0, d: 0, yaw: 0, eL: FL, eW: FW, y: HC, cy: BOXY, eY: BOXH, vs: 0, vd: 0, upY: 1, shape: 0, dm: this.dm0 || (this.dm0 = mkDamage()), R: new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]) }); }
-  kinOf(t) { const k = this.kin(this.kinN++), f = t.dir > 0 ? 1 : -1; k.cs = k.s = t.s; k.cd = k.d = t.d; k.yaw = f > 0 ? 0 : Math.PI; k.vs = t.cur * t.dir; k.shape = t.shape; k.R[0] = k.R[8] = f; k.R[2] = k.R[6] = 0; return k; }
+  kinOf(t) {
+    const k = this.kin(this.kinN++), yaw = (t.yaw || 0) + (t.dir < 0 ? Math.PI : 0);
+    k.cs = k.s = t.s; k.cd = k.d = t.d; k.yaw = yaw; k.shape = t.shape;
+    k.R[0] = k.R[8] = Math.cos(yaw); k.R[6] = Math.sin(yaw); k.R[2] = -k.R[6];
+    k.vs = t.cur * k.R[0]; k.vd = t.cur * k.R[6];
+    return k;
+  }
   kinOfParked(p) { const k = this.kin(this.kinN++); k.cs = k.s = p.s; k.cd = k.d = p.d; k.yaw = Math.PI; k.vs = 0; k.shape = p.shape; k.R[0] = k.R[8] = -1; k.R[2] = k.R[6] = 0; return k; }
   // les formes de deux voitures se touchent-elles vraiment (et pas seulement leurs emprises au sol) ?
   touch(A, B) { return contacts(A, B, this._cl, 6) > 0; }
@@ -894,7 +900,9 @@ export class Crash {
   bodyOf(c) {
     const b = this.mkBody('trafic', c.shape);
     b.s = c.s; b.d = c.d; b.vs = c.cur * c.dir; b.ref = c; b.paint = c.paint; b.wheel = c.wheel;
-    setUpright(b, c.dir > 0 ? 0 : Math.PI);
+    const yaw = (c.yaw || 0) + (c.dir < 0 ? Math.PI : 0);
+    b.vs = c.cur * Math.cos(yaw); b.vd = c.cur * Math.sin(yaw);
+    setUpright(b, yaw);
     c.body = b; c.lane = 99; this.bodies.push(b);
     return b;
   }
@@ -1219,7 +1227,7 @@ export class Crash {
     // un coup local en plus, pour le détail
     if (sev > 2.5) this.dent(X, lx, ly, lz, clamp(sev * 0.005 / Math.sqrt(stiff), 0.02, 0.11), 0.16, 0.16);
     for (let i = 0; i < 4; i++) if (sev > 8 * Math.sqrt(wheelRes) && Math.hypot(lx - WHEELS[i][0], lz - WHEELS[i][1]) < 0.85) dm.wheels[i] = Math.max(dm.wheels[i], clamp((sev - 8) / (13 * wheelRes), 0.20, 1));
-    if (sev > 7) dm.glass = Math.max(dm.glass, 1);
+    if (sev > 7 && !dm.glass) { dm.glass = 1; dm.glassX = clamp(lx, -0.9, 0.9); }
     if (sev > 19 && dm.glass < 2) dm.glass = 2;
     if (sev > 6.5 && lz > 1.7 && dm.bumpF === 0) { dm.bumpF = clamp(0.3 + sev * 0.03, 0.4, 1); dm.hangF = lx >= 0 ? 1 : -1; dm.tF = 0.5 + this.rnd() * 2.4; if (sev > 20 * wheelRes) this.dropBumper(X, 1); }
     // ce qui part pour de bon : une roue prise dans le choc, le capot d'un nez enfoncé, le coffre, une portière, un rétroviseur
@@ -1293,7 +1301,7 @@ export class Crash {
     vd += R[0] * ox * out + R[1] * up + (this.rnd() - 0.5) * 2; vy += R[3] * ox * out + Math.abs(R[4]) * up + 0.5; vs += R[6] * ox * out + R[7] * up + (this.rnd() - 0.5) * 2;
     if (kind === 2) { vs *= 0.72; vd *= 0.72; }                 // un capot arraché reste en arrière, il plane
     // >>> EFFETS (peinture noircie si la voiture a brûlé)
-    const col = kind === 1 ? [0.03, 0.03, 0.032] : kind === 5 || kind === 6 ? [0.55, 0.56, 0.58] : this.peint(X);
+    const col = kind === 1 ? [0.03, 0.03, 0.032] : kind === 5 || kind === 6 ? [0.55, 0.56, 0.58] : this.paintOf(X);
     // <<< EFFETS
     const i = this.piece(kind, X.s + rz, X.d + rx, X.y + ry, vs, vy, vd, hx, hy, hz, col[0], col[1], col[2], kind === 1 ? 2 : kind === 5 || kind === 6 ? 1 : 0.5, 40);
     if (i < 0) return;
@@ -1676,11 +1684,6 @@ export class Crash {
 
   // >>> EFFETS
   // ---------- effets : chocs, feu, explosion ----------
-  // Couleur d'une voiture telle qu'elle est maintenant : sa peinture, noircie si elle a brûlé.
-  peint(X) {
-    const p = this.paintOf(X), k = X.suie || 0;
-    return k > 0.02 ? [p[0] * (1 - k) + 0.012 * k, p[1] * (1 - k) + 0.011 * k, p[2] * (1 - k) + 0.010 * k] : p;
-  }
   // Un éclair : pendant dur secondes, une lumière de rayon r (m) éclaire le sol et les carrosseries autour du point donné.
   // (cr, cg, cb) : de combien elle multiplie la couleur de ce qu'elle touche, tout près.
   lueur(x, y, z, r, cr, cg, cb, dur) {
@@ -1696,7 +1699,7 @@ export class Crash {
   }
   // Des écailles de peinture et d'apprêt : légères, elles papillonnent, retombent et restent sur la chaussée.
   ecailles(X, x, y, z, vx, vz, n, sp) {
-    const p = this.peint(X);
+    const p = this.paintOf(X);
     for (let i = 0; i < n; i++) {
       const u = this.fr(), c = u < 0.62 ? p : u < 0.86 ? APPRET : NOIR, g = 0.75 + this.fr() * 0.5, an = this.fr() * 6.283, s = this.fr() * sp;
       this.fx(2, 0, x + (this.fr() - 0.5) * 0.7, y + (this.fr() - 0.3) * 0.5, z + (this.fr() - 0.5) * 0.7, vx * (0.5 + this.fr() * 0.5) + Math.cos(an) * s, 0.8 + this.fr() * (2.5 + sp * 0.5), vz * (0.5 + this.fr() * 0.5) + Math.sin(an) * s,
@@ -1788,7 +1791,7 @@ export class Crash {
     for (let i = 0; i < n; i++) {
       const X = B && this.fr() < 0.5 ? B : A, r = this.fr();
       const lz = (s - X.s) * Math.cos(X.yaw) + (d - X.d) * Math.sin(X.yaw);
-      if (r < 0.30) lance(X, 0, 0.04 + this.fr() * 0.10, 0.005 + this.fr() * 0.006, 0.03 + this.fr() * 0.08, this.peint(X), 0.5, 16 + this.fr() * 10);
+      if (r < 0.30) lance(X, 0, 0.04 + this.fr() * 0.10, 0.005 + this.fr() * 0.006, 0.03 + this.fr() * 0.08, this.paintOf(X), 0.5, 16 + this.fr() * 10);
       else if (r < 0.52) lance(X, 0, 0.022 + this.fr() * 0.05, 0.012 + this.fr() * 0.022, 0.022 + this.fr() * 0.05, NOIR, 0, 16 + this.fr() * 10);
       else if (r < 0.68) lance(X, 0, 0.07 + this.fr() * 0.15, 0.007, 0.011, CHROME, 1, 18 + this.fr() * 8);
       else {
@@ -2353,7 +2356,9 @@ export class Crash {
     // le joueur vient d'être déplacé loin (nouvelle partie) : éclats, fumée et traces restés là-bas ne servent plus à rien
     if (Math.abs(p.s - (this.sVu === undefined ? p.s : this.sVu)) > 400) { this.P.n = 0; this.nSmoke = 0; this.nSk = 0; this.skHead = 0; }
     this.sVu = p.s;
+    if (this.recorder) this.recorder.before('P', this.P, dt, this);
     this.stepParticles(dt);
+    if (this.recorder) this.recorder.after('P', this.P);
     this.stepDebris(dt);
     if (this.on) this.hitPieces(dtReal);
     // fumée des moteurs touchés, vapeur du radiateur crevé
@@ -2637,18 +2642,22 @@ export class Crash {
       o.spread[i] = d ? 1 / d.r : 1; o.wheels[i] = dm.wheels[i];
     }
     o.crush[0] = dm.front; o.crush[1] = dm.rear; o.crush[2] = dm.fBias; o.crush[3] = dm.rBias;
-    o.crush2[0] = dm.roof; o.crush2[1] = dm.hood; o.crush2[2] = dm.trunk; o.crush2[3] = 0;
+    // Same local fire zones as brule(): engine 1, tank -1, cabin 0, all three after a blast.
+    o.crush2[0] = dm.roof; o.crush2[1] = dm.hood; o.crush2[2] = dm.trunk;
+    o.crush2[3] = X.explose ? 2 : (X.feuZ ?? (dm.rear > dm.front ? -1 : 1));
     o.flags[0] = dm.bumpR; o.flags[1] = dm.glass; o.flags[2] = dm.lamps; o.flags[3] = dm.bumpF;
     // feux de détresse : une épave qui n'est pas celle du joueur clignote une fois arrêtée ou presque
     const haz = X !== this.pb && X.kind !== 'garee' && X.age > 1.0 && X.upY > 0.3 ? (Math.floor(this.tSim * 2.6 + X.id * 0.37) % 2 ? 1 : 0.02) : 0;
-    o.flags2[0] = haz; o.flags2[1] = dm.hangF; o.flags2[2] = dm.hangR; o.flags2[3] = 0;
+    o.flags2[0] = haz; o.flags2[1] = dm.hangF; o.flags2[2] = dm.hangR; o.flags2[3] = clamp(X.suie || 0, 0, 1);
     // >>> EFFETS une voiture en feu ou calcinée n'a plus de feux de détresse
     if (X.feu > 0.25 || X.explose) o.flags2[0] = 0;
     // <<< EFFETS
     const P = dm.parts;
     if (!o.parts) { o.parts = new Float32Array(4); o.parts2 = new Float32Array(4); o.roues = new Float32Array(4); }
     o.parts[0] = P.hood; o.parts[1] = P.trunk; o.parts[2] = P.doors[0]; o.parts[3] = P.doors[1];
-    o.parts2[0] = P.mirrors[0]; o.parts2[1] = P.mirrors[1]; o.parts2[2] = 0; o.parts2[3] = 0;
+    o.parts2[0] = P.mirrors[0]; o.parts2[1] = P.mirrors[1];
+    // Stable glass seed and impact offset. Later dents must not redraw existing cracks.
+    o.parts2[2] = ((X.id || 0) % 997) / 997; o.parts2[3] = dm.glassX || 0;
     for (let i = 0; i < 4; i++) o.roues[i] = P.wheels[i];
     return o;
   }
@@ -2659,7 +2668,7 @@ export class Crash {
       prog.set('uCarRot', o.rot);
       prog.set('uCarPos', o.pos[0], o.pos[1], o.pos[2]);
     }
-    if (!X || !(X.dm.any || (X !== this.pb && X.age > 1.0))) { prog.set('uDmgOn', 0); return; }
+    if (!X || !(X.dm.any || X.suie > 0 || (X !== this.pb && X.age > 1.0))) { prog.set('uDmgOn', 0); return; }
     const o = this.damageOf(X), D = o.dents;
     prog.set('uDmgOn', 1);
     prog.set('uDmgA', D[0], D[1], D[2], D[3]); prog.set('uDmgB', D[4], D[5], D[6], D[7]);
@@ -2673,15 +2682,6 @@ export class Crash {
     prog.set('uParts', o.parts[0], o.parts[1], o.parts[2], o.parts[3]);
     prog.set('uParts2', o.parts2[0], o.parts2[1], o.parts2[2], o.parts2[3]);
     prog.set('uWheelOff', o.roues[0], o.roues[1], o.roues[2], o.roues[3]);
-    // >>> EFFETS épave brûlée : sa peinture noircit. Les nuanceurs des voitures n'ont pas d'entrée « suie » : on passe par leurs couleurs, posées
-    // par main.js juste avant cet appel (uPaint, uPaint2, uStripes).
-    if (X.suie > 0.01 && c.paint) {
-      const k = Math.min(1, X.suie), q = 1 - k, p1 = c.paint, p2 = c.paint2 || c.paint;
-      prog.set('uPaint', p1[0] * q + 0.011 * k, p1[1] * q + 0.010 * k, p1[2] * q + 0.009 * k);
-      prog.set('uPaint2', p2[0] * q + 0.011 * k, p2[1] * q + 0.010 * k, p2[2] * q + 0.009 * k);
-      prog.set('uStripes', (c.stripes || 0) * q);
-    }
-    // <<< EFFETS
   }
 
   // ---------- rendu des effets ----------

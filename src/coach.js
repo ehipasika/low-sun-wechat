@@ -538,12 +538,12 @@ export class CoachDirector {
     this.clearSub();
     if (!this.onSub) return;
     const text = item.sub || euphemize(item.text);
-    const chunks = splitSubtitle(text, 24);
+    const chunks = splitSubtitle(text, typeof wx !== 'undefined' ? 40 : 24);
     if (!chunks.length) return;
 
     const badge = item.category === 'replay'
-      ? `慢镜点评 · ${item.emotion}`
-      : `老广教练 · ${item.emotion}`;
+      ? `冧SIR 慢镜点评 · ${item.emotion}`
+      : `冧SIR · ${item.emotion}`;
     const tone = emotionToTone(item.category, item.emotion);
 
     const totalWeight = chunks.reduce((s, c) => s + Math.max(4, c.length), 0);

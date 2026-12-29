@@ -1,6 +1,17 @@
 // Post-production : halo lumineux, flou de vitesse, reflets d'objectif, étalonnage calé sur la vidéo, grain.
 import { HEAD } from './sh_common.js';
 
+// Shared defaults for gameplay and Yanjiang Studio. Query overrides still win in-game.
+export const RENDER_DEFAULTS = Object.freeze({
+  exp: 0.36, bloom: 0.09, rays: 0.045, blur: 1,
+  scales: Object.freeze([1, 0.85, 0.72, 0.6, 0.5]), levels: 5, spread: 0.92,
+});
+
+export function speedBlur(speed, vmax, gain = RENDER_DEFAULTS.blur) {
+  const ref = Math.max(36, (vmax || 44) * 0.85);
+  return gain * Math.min(0.125, 0.105 * Math.pow(speed / ref, 1.1));
+}
+
 export const FS_VS = HEAD + `
 out vec2 vUv;
 void main(){
@@ -153,16 +164,19 @@ void main(){
   col += dec(texture(uBloom, uv).rgb) * uBloomK;
 
   // rayons du soleil entre les palmiers
-  vec2 toSun = uSunUv.xy - uv;
-  vec3 rays = vec3(0.0);
-  float wr = 0.0;
-  for (int i = 1; i <= 10; i++) {
-    float f = float(i) / 10.0;
-    float w = 1.0 - f * 0.65;
-    rays += min(dec(texture(uBloom, uv + toSun * f * 0.92).rgb), vec3(2.5)) * w;
-    wr += w;
+  // The studio integrates shafts upstream using its shadow map.
+  if (uRays > 0.0 && uSunUv.z > 0.0) {
+    vec2 toSun = uSunUv.xy - uv;
+    vec3 rays = vec3(0.0);
+    float wr = 0.0;
+    for (int i = 1; i <= 10; i++) {
+      float f = float(i) / 10.0;
+      float w = 1.0 - f * 0.65;
+      rays += min(dec(texture(uBloom, uv + toSun * f * 0.92).rgb), vec3(2.5)) * w;
+      wr += w;
+    }
+    col += rays / wr * uRays * uSunUv.z * (1.0 - smoothstep(0.10, 1.1, length(toSun * vec2(uAspect, 1.0))));
   }
-  col += rays / wr * uRays * uSunUv.z * smoothstep(1.1, 0.10, length(toSun * vec2(uAspect, 1.0)));
 
   // voile et reflets d'objectif du soleil
   vec2 sd = (uv - uSunUv.xy) * vec2(uAspect, 1.0);
